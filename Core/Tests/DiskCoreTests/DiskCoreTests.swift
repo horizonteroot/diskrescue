@@ -330,3 +330,275 @@ final class Scratch {
         #expect(throws: Trasher.PutBackError.destinationExists) { try Trasher.putBack(from: again, to: target) }
     }
 }
+
+@Suite struct DuplicateTests {
+    private func copy(_ source: String, to destination: String) throws {
+        // A real copy, not a clone, so both files take their own space.
+        try FileManager.default.createDirectory(
+            atPath: (destination as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try Data(contentsOf: URL(fileURLWithPath: source)).write(to: URL(fileURLWithPath: destination))
+    }
+
+    @Test func groupsFilesWithIdenticalContent() throws {
+        let home = try Scratch()
+        let original = try home.file("Documents/a.bin", bytes: 3 << 20)
+        try copy(original, to: home.path + "/Documents/deeper/folder/a-copy.bin")
+        try copy(original, to: home.path + "/Desktop/a-again.bin")
+        try home.file("Documents/same-size-other-content.bin", bytes: 3 << 20)
+        try home.file("Documents/unique.bin", bytes: 2 << 20)
+        try copy(original, to: home.path + "/Library/Caches/com.example/cached.bin")
+        try copy(original, to: home.path + "/Some.app/Contents/Resources/inside.bin")
+
+        let root = try DiskScanner().scan(home.path).root
+        let groups = DuplicateFinder(classifier: SafetyClassifier(home: home.path)).find(in: root)
+
+        #expect(groups.count == 1)
+        let group = try #require(groups.first)
+        // Caches and app bundles are left out; shortest path comes first.
+        #expect(group.files.map(\.name) == ["a.bin", "a-again.bin", "a-copy.bin"])
+        #expect(group.fileSize == 3 << 20)
+        #expect(group.wasted == home.allocated("Desktop/a-again.bin") * 2)
+    }
+
+    @Test func replacesADuplicateWithAClone() throws {
+        let scratch = try Scratch()
+        let original = try scratch.file("original.bin", bytes: 2 << 20)
+        let duplicate = scratch.path + "/duplicate.bin"
+        try copy(original, to: duplicate)
+        let oldDate = Date(timeIntervalSince1970: 1_500_000_000)
+        try FileManager.default.setAttributes([.modificationDate: oldDate, .posixPermissions: 0o600], ofItemAtPath: duplicate)
+        #expect(setxattr(duplicate, "com.example.note", "kept", 4, 0, 0) == 0)
+
+        let before = try DiskScanner().scan(scratch.path).root.size
+        try Deduplicator.replaceWithClone(original: original, duplicate: duplicate)
+        let after = try DiskScanner().scan(scratch.path).root
+
+        #expect(before == scratch.allocated("original.bin") * 2)
+        #expect(after.size == scratch.allocated("original.bin"))
+        #expect(after.fileCount == 2)
+        #expect(FileManager.default.contentsEqual(atPath: original, andPath: duplicate))
+        let attributes = try FileManager.default.attributesOfItem(atPath: duplicate)
+        #expect(attributes[.modificationDate] as? Date == oldDate)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+        #expect(getxattr(duplicate, "com.example.note", nil, 0, 0, 0) == 4)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).count == 2)
+    }
+
+    @Test func refusesToCloneDifferentContent() throws {
+        let scratch = try Scratch()
+        let original = try scratch.file("one.bin", bytes: 2 << 20)
+        let other = try scratch.file("two.bin", bytes: 2 << 20)
+        #expect(throws: Deduplicator.CloneError.contentDiffers) {
+            try Deduplicator.replaceWithClone(original: original, duplicate: other)
+        }
+        #expect(throws: Deduplicator.CloneError.sameFile) {
+            try Deduplicator.replaceWithClone(original: original, duplicate: original)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).count == 2)
+    }
+
+    @Test func markAsSharedKeepsTheFileButFreesItsSize() throws {
+        let scratch = try Scratch()
+        try scratch.file("a.bin", bytes: 2 << 20)
+        try scratch.file("b.bin", bytes: 2 << 20)
+        let root = try DiskScanner().scan(scratch.path).root
+        let node = try #require(root.children.first)
+        let size = root.size
+
+        node.markAsShared()
+        #expect(root.size == size - node.size)
+        #expect(root.fileCount == 2)
+        #expect(root.children.count == 1)
+    }
+}
+
+@Suite struct LargeFileTests {
+    @Test func listsBigUserFilesOnly() throws {
+        let home = try Scratch()
+        try home.file("Movies/big.mov", bytes: 6 << 20)
+        try home.file("Movies/small.mov", bytes: 2 << 20)
+        try home.file("Library/Caches/com.example/big-cache.bin", bytes: 6 << 20)
+        try home.file("Tool.app/Contents/MacOS/big-binary", bytes: 6 << 20)
+
+        let root = try DiskScanner().scan(home.path).root
+        let files = LargeFileFinder.find(in: root, classifier: SafetyClassifier(home: home.path), minimumSize: 5 << 20)
+        #expect(files.map(\.name) == ["big.mov"])
+    }
+}
+
+@Suite struct AppCatalogTests {
+    private func makeApp(_ scratch: Scratch, _ relative: String, id: String, name: String) throws {
+        let contents = scratch.path + "/" + relative + "/Contents"
+        try FileManager.default.createDirectory(atPath: contents, withIntermediateDirectories: true)
+        let info: NSDictionary = ["CFBundleIdentifier": id, "CFBundleName": name, "CFBundleShortVersionString": "1.2"]
+        #expect(info.write(toFile: contents + "/Info.plist", atomically: true))
+        try scratch.file(relative + "/Contents/MacOS/binary", bytes: 2 << 20)
+    }
+
+    @Test func listsAppsAndTheirLeftovers() throws {
+        let home = try Scratch()
+        try makeApp(home, "Applications/Editor.app", id: "com.example.editor", name: "Editor")
+        try makeApp(home, "Applications/Suite/Editor Pro.app", id: "com.example.editor.pro", name: "Editor Pro")
+        try home.file("Library/Application Support/Editor/state.bin", bytes: 2 << 20)
+        try home.file("Library/Application Support/Editor Pro/state.bin", bytes: 2 << 20)
+        try home.file("Library/Application Support/Editorial/state.bin", bytes: 2 << 20)
+        try home.file("Library/Caches/com.example.editor/c.bin", bytes: 2 << 20)
+        try home.file("Library/Caches/com.example.editor.helper/c.bin", bytes: 2 << 20)
+        try home.file("Library/Caches/com.example.editor.pro/c.bin", bytes: 2 << 20)
+        try home.file("Library/Preferences/com.example.editor.plist", bytes: 500)
+        try home.file("Library/Preferences/com.example.editorial.plist", bytes: 500)
+        try home.file("Library/Group Containers/group.com.example.editor/g.bin", bytes: 2 << 20)
+        try home.file("Library/Saved Application State/com.example.editor.savedState/w.bin", bytes: 500)
+
+        let root = try DiskScanner().scan(home.path).root
+        let catalog = AppCatalog(home: home.path, applicationFolders: [home.path + "/Applications"])
+        let apps = catalog.apps(in: root)
+        #expect(Set(apps.map(\.name)) == ["Editor", "Editor Pro"])
+        let editor = try #require(apps.first { $0.bundleID == "com.example.editor" })
+        #expect(editor.version == "1.2")
+        #expect(editor.size >= 2 << 20)
+
+        let leftovers = catalog.leftovers(for: editor, otherBundleIDs: apps.map(\.bundleID), root: root)
+        let names = Set(leftovers.map { $0.location + "/" + $0.name })
+        #expect(
+            names == [
+                "Application Support/Editor", "Caches/com.example.editor", "Caches/com.example.editor.helper",
+                "Preferences/com.example.editor.plist", "Group Containers/group.com.example.editor",
+                "Saved Application State/com.example.editor.savedState",
+            ])
+        #expect(leftovers.first { $0.name == "com.example.editor.plist" }?.size ?? 0 > 0)
+    }
+
+    @Test func recognisesOrphanedIdentifiers() {
+        #expect(AppCatalog.bundleIdentifier(fromEntryName: "com.Example.App") == "com.example.app")
+        #expect(AppCatalog.bundleIdentifier(fromEntryName: "group.com.example.app") == "com.example.app")
+        #expect(AppCatalog.bundleIdentifier(fromEntryName: "ABCDE12345.com.example.app") == "com.example.app")
+        #expect(AppCatalog.bundleIdentifier(fromEntryName: "com.example.app.savedState") == "com.example.app")
+        #expect(AppCatalog.bundleIdentifier(fromEntryName: "Editor") == nil)
+        #expect(AppCatalog.bundleIdentifier(fromEntryName: "My Notes v2.0") == nil)
+        #expect(AppCatalog.bundleIdentifier(fromEntryName: "com.example") == nil)
+
+        let installed: Set<String> = ["com.example.editor", "org.sample.tool"]
+        #expect(AppCatalog.isOrphan("com.gone.app", installed: installed))
+        #expect(!AppCatalog.isOrphan("com.example.editor", installed: installed))
+        #expect(!AppCatalog.isOrphan("com.example.other", installed: installed))  // same vendor
+        #expect(!AppCatalog.isOrphan("com.apple.something", installed: installed))
+    }
+
+    @Test func cleanupListsOrphansWhenAppsAreKnown() throws {
+        let home = try Scratch()
+        try home.file("Library/Containers/com.gone.app/Data/file.bin", bytes: 2 << 20)
+        try home.file("Library/Containers/com.example.editor/Data/file.bin", bytes: 2 << 20)
+        try home.file("Library/Application Support/Plain Name/file.bin", bytes: 2 << 20)
+
+        let root = try DiskScanner().scan(home.path).root
+        let finder = CleanupFinder(home: home.path)
+        #expect(finder.find(in: root).first { $0.kind == .orphans } == nil)
+        let groups = finder.find(in: root, installedBundleIDs: ["com.example.editor"])
+        let orphans = try #require(groups.first { $0.kind == .orphans })
+        #expect(orphans.items.map(\.title) == ["Containers › com.gone.app"])
+        #expect(!orphans.isRegenerable)
+    }
+}
+
+@Suite struct FolderInsightsTests {
+    @Test func categorisesByNameAndAge() {
+        #expect(FolderInsights.category(ofName: "Holiday.JPG") == .images)
+        #expect(FolderInsights.category(ofName: "Screenshot 2026-01-02 at 10.00.00.png") == .screenshots)
+        #expect(FolderInsights.category(ofName: "Captura de pantalla 2026-01-02 a las 10.00.00.png") == .screenshots)
+        #expect(FolderInsights.category(ofName: "Screen Recording 2026-01-02.mov") == .screenshots)
+        #expect(FolderInsights.category(ofName: "Screenshot notes.txt") == .documents)
+        #expect(FolderInsights.category(ofName: "Invoice.pdf") == .documents)
+        #expect(FolderInsights.category(ofName: "backup.tar.gz") == .archives)
+        #expect(FolderInsights.category(ofName: "Setup.dmg") == .installers)
+        #expect(FolderInsights.category(ofName: "Tool.app") == .apps)
+        #expect(FolderInsights.category(ofName: "no extension") == .other)
+
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        func bucket(daysAgo: Int64) -> AgeBucket {
+            FolderInsights.ageBucket(modified: 2_000_000_000 - daysAgo * 86_400, now: now)
+        }
+        #expect(bucket(daysAgo: 3) == .lastMonth)
+        #expect(bucket(daysAgo: 100) == .lastSixMonths)
+        #expect(bucket(daysAgo: 300) == .lastYear)
+        #expect(bucket(daysAgo: 500) == .lastTwoYears)
+        #expect(bucket(daysAgo: 1500) == .older)
+    }
+
+    @Test func describesAFolderWithEveryFile() throws {
+        let scratch = try Scratch()
+        try scratch.file("report.pdf", bytes: 4000)
+        try scratch.file("photos/a.jpg", bytes: 9000)
+        try scratch.file("photos/b.jpg", bytes: 9000)
+        try scratch.file("project.zip", bytes: 5000)
+        try scratch.file("project/main.swift", bytes: 100)
+        try scratch.file("Tool.app/Contents/MacOS/tool", bytes: 7000)
+        try scratch.file("empty/nested/.DS_Store", bytes: 10)
+        try scratch.file(".DS_Store", bytes: 10)
+
+        var options = DiskScanner.Options()
+        options.largeFileThreshold = 0
+        let root = try DiskScanner(options: options).scan(scratch.path).root
+        let items = FolderInsights.items(in: root)
+        #expect(Set(items.map(\.name)) == ["report.pdf", "a.jpg", "b.jpg", "project.zip", "main.swift", "Tool.app"])
+
+        let summary = FolderInsights.summarize(items)
+        #expect(summary.total.count == 6)
+        #expect(summary.categories[.images]?.count == 2)
+        #expect(summary.categories[.images]?.bytes == scratch.allocated("photos/a.jpg") * 2)
+        #expect(summary.categories[.apps]?.count == 1)
+        #expect(summary.ages[.lastMonth]?.count == 6)
+
+        #expect(FolderInsights.emptyFolders(in: root).map(\.name) == ["empty"])
+        #expect(FolderInsights.extractedArchives(in: root).map(\.name) == ["project.zip"])
+    }
+}
+
+@Suite struct AdvisorTests {
+    @Test func recognisesKnownLocations() {
+        let home = "/Users/someone"
+        func known(_ relative: String) -> KnownLocation? {
+            Advisor.knownLocation(forPath: home + relative, home: home)
+        }
+        #expect(known("/Library/Application Support/Garmin/Express/Maps") == .garmin)
+        #expect(known("/Library/Application Support/MobileSync/Backup") == .deviceBackups)
+        #expect(known("/Library/Developer/CoreSimulator/Devices") == .simulators)
+        #expect(known("/Library/Developer/Xcode/Archives") == .xcode)
+        #expect(known("/Library/Application Support/Tool/vm_bundles") == .virtualMachines)
+        #expect(known("/Pictures/Photos Library.photoslibrary") == .photoLibrary)
+        #expect(known("/Pictures/Scans") == .pictures)
+        #expect(known("/code/site/node_modules") == .nodeModules)
+        #expect(known("/Downloads") == .downloads)
+        #expect(known("/Library/Application Support/Unknown Vendor") == nil)
+        #expect(Advisor.knownLocation(forPath: "/Applications", home: home) == .applications)
+        #expect(Advisor.knownLocation(forPath: "/System/Library", home: home) == .system)
+        #expect(Advisor.knownLocation(forPath: "/usr/local/lib", home: home) == nil)
+    }
+
+    @Test func namesTheRealCulpritNotItsParents() throws {
+        let home = try Scratch()
+        // One dominant chain: Library > Application Support > Garmin.
+        try home.file("Library/Application Support/Garmin/Express/Maps/a.img", bytes: 30 << 20)
+        try home.file("Library/Application Support/Garmin/Express/Maps/b.img", bytes: 30 << 20)
+        try home.file("Library/Application Support/Vendor/data.bin", bytes: 12 << 20)
+        // Size spread over many items: reported at the folder itself.
+        for index in 0..<12 {
+            try home.file("Projects/item-\(index).bin", bytes: 2 << 20)
+        }
+        try home.file("Downloads/big-video.mov", bytes: 20 << 20)
+        try home.file("Downloads/note.txt", bytes: 1000)
+        try home.file("small/tiny.bin", bytes: 1 << 20)
+
+        let root = try DiskScanner().scan(home.path).root
+        let classifier = SafetyClassifier(home: home.path)
+        #expect(Advisor.spaceHogs(in: root, classifier: classifier).isEmpty)  // nothing reaches 500 MB
+
+        let hogs = Advisor.spaceHogs(in: root, classifier: classifier, minimumSize: 5 << 20)
+        #expect(hogs.map { String($0.path.dropFirst(home.path.count + 1)) } == [
+            "Library/Application Support/Garmin", "Projects", "Downloads/big-video.mov",
+            "Library/Application Support/Vendor/data.bin",
+        ])
+        #expect(hogs.map(\.known) == [.garmin, nil, .downloads, nil])
+        #expect(hogs.first?.size == home.allocated("Library/Application Support/Garmin/Express/Maps/a.img") * 2)
+    }
+}

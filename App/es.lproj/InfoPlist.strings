@@ -1,0 +1,4 @@
+"NSDesktopFolderUsageDescription" = "DiskRescue lee tu Escritorio para mostrar qué ocupa espacio en él.";
+"NSDocumentsFolderUsageDescription" = "DiskRescue lee tu carpeta Documentos para mostrar qué ocupa espacio en ella.";
+"NSDownloadsFolderUsageDescription" = "DiskRescue lee tu carpeta Descargas para mostrar qué ocupa espacio en ella.";
+"NSRemovableVolumesUsageDescription" = "DiskRescue lee las carpetas que eliges analizar.";

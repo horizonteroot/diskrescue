@@ -11,13 +11,55 @@ struct DisplayCell {
     let shade: Double
 }
 
+/// Something to move to the Trash. The node is optional because leftovers
+/// of an app are found on disk and may be too small to be on the map.
+struct TrashTarget {
+    let path: String
+    let name: String
+    let size: Int64
+    let node: FileNode?
+
+    init(node: FileNode) {
+        path = node.path
+        name = node.name
+        size = node.size
+        self.node = node
+    }
+
+    init(path: String, size: Int64, node: FileNode?) {
+        self.path = path
+        name = (path as NSString).lastPathComponent
+        self.size = size
+        self.node = node
+    }
+}
+
 /// Something moved to the Trash in this session that can still be put back.
 struct TrashRecord: Identifiable {
     let id = UUID()
-    let node: FileNode
-    let parent: FileNode?
+    let name: String
+    let size: Int64
     let originalPath: String
     let trashURL: URL
+    /// The detached nodes and where they were, one per tree that showed the item.
+    let placements: [(node: FileNode, parent: FileNode)]
+}
+
+/// The personal folders that get their own review tool.
+enum UserFolder: String, CaseIterable, Identifiable {
+    case desktop
+    case documents
+    case downloads
+
+    var id: String { rawValue }
+
+    var path: String {
+        switch self {
+        case .desktop: return NSHomeDirectory() + "/Desktop"
+        case .documents: return NSHomeDirectory() + "/Documents"
+        case .downloads: return NSHomeDirectory() + "/Downloads"
+        }
+    }
 }
 
 @MainActor
@@ -30,42 +72,84 @@ final class AppModel {
     }
 
     enum Mode: Hashable {
+        case overview
         case map
         case cleanup
+        case folders
+        case apps
+        case largeFiles
+        case duplicates
     }
 
-    var mode: Mode = .map
-    private(set) var cleanupGroups: [CleanupGroup] = []
-    var cleanupSelection = Set<String>()
-    private(set) var history: [TrashRecord] = []
-    private(set) var trashStatus: TrashBin.Status?
-    var confirmCleanup = false
-    var confirmEmptyTrash = false
+    enum DuplicateState {
+        case idle
+        case searching
+        case done
+    }
 
     var phase: Phase = .welcome
+    var mode: Mode = .overview
+
+    // Map
     private(set) var root: FileNode?
     private(set) var folder: FileNode?
     var selection: FileNode?
     private(set) var hovered: FileNode?
     private(set) var hoveredRect: CGRect?
-    private(set) var basket: [FileNode] = []
-    /// Bumped whenever the tree changes, so views and the layout refresh.
+    /// Bumped whenever a tree changes, so views and the layout refresh.
     private(set) var revision = 0
     private(set) var progress = DiskScanner.Progress()
     private(set) var stats: ScanStats?
     private(set) var volume = VolumeInfo.startupDisk()
     private(set) var scanPath = "/"
     private(set) var hasFullDiskAccess = AppModel.probeFullDiskAccess()
-    private(set) var isTrashing = false
 
+    // Basket and Trash
+    private(set) var basket: [FileNode] = []
+    private(set) var isTrashing = false
+    private(set) var history: [TrashRecord] = []
+    private(set) var trashStatus: TrashBin.Status?
     var showReview = false
     var outcomes: [TrashOutcome] = []
     var showOutcomes = false
+    var confirmEmptyTrash = false
+    /// Text for a plain alert: an error or the result of an action.
     var errorMessage: String?
+
+    // Cleanup
+    private(set) var cleanupGroups: [CleanupGroup] = []
+    var cleanupSelection = Set<String>()
+    var confirmCleanup = false
+
+    // Personal folders
+    var userFolder: UserFolder = .desktop
+    private(set) var folderRoots: [UserFolder: FileNode] = [:]
+    private(set) var folderCloudOnly: [UserFolder: Int] = [:]
+    private(set) var folderUnreadable: Set<UserFolder> = []
+    private(set) var loadingFolders: Set<UserFolder> = []
+    var previewURL: URL?
+
+    // Apps
+    private(set) var apps: [InstalledApp] = []
+    private(set) var runningBundleIDs = Set<String>()
+    var uninstallTarget: InstalledApp?
+    private(set) var leftovers: [AppLeftover] = []
+    var leftoverSelection = Set<String>()
+
+    // Large files and duplicates
+    private(set) var largeFiles: [FileNode] = []
+    private(set) var spaceHogs: [SpaceHog] = []
+    private(set) var duplicateState: DuplicateState = .idle
+    private(set) var duplicateGroups: [DuplicateGroup] = []
+    private(set) var duplicateProgress = 0.0
+    var confirmCloneAll = false
+    private(set) var isCloning = false
 
     let classifier = SafetyClassifier()
 
     @ObservationIgnored private var scanner: DiskScanner?
+    @ObservationIgnored private var duplicateFinder: DuplicateFinder?
+    @ObservationIgnored private var installedBundleIDs: Set<String>?
     @ObservationIgnored private var basketIDs = Set<ObjectIdentifier>()
     @ObservationIgnored private var layoutKey: LayoutKey?
     @ObservationIgnored private var layoutCells: [DisplayCell] = []
@@ -80,6 +164,7 @@ final class AppModel {
 
     func scan(_ path: String) {
         scanner?.cancel()
+        duplicateFinder?.cancel()
         let scanner = DiskScanner()
         self.scanner = scanner
         scanPath = path
@@ -110,10 +195,18 @@ final class AppModel {
                 basket = []
                 basketIDs = []
                 history = []
+                folderRoots = [:]
+                folderUnreadable = []
+                duplicateGroups = []
+                duplicateState = .idle
+                installedBundleIDs = nil
                 revision += 1
                 phase = .ready
-                refreshCleanup(resetSelection: true)
+                mode = .overview
+                refreshDerived(resetSelection: true)
                 refreshTrash()
+                loadInstalledBundleIDs()
+                if mode == .folders { loadFolder(userFolder) }
             case .failure(let error):
                 if (error as? ScanError) != .cancelled {
                     errorMessage = L("The folder could not be scanned: %@", path)
@@ -144,6 +237,24 @@ final class AppModel {
         }
     }
 
+    /// Everything computed from the trees: recomputed after each change.
+    private func refreshDerived(resetSelection: Bool) {
+        refreshCleanup(resetSelection: resetSelection)
+        if let root {
+            largeFiles = LargeFileFinder.find(in: root, classifier: classifier)
+            spaceHogs = Advisor.spaceHogs(in: root, classifier: classifier)
+        } else {
+            largeFiles = []
+            spaceHogs = []
+        }
+        duplicateGroups = duplicateGroups.compactMap { group in
+            var group = group
+            group.files.removeAll { $0.parent == nil }
+            return group.files.count > 1 ? group : nil
+        }
+        refreshApps()
+    }
+
     // MARK: - Navigation
 
     func enter(_ node: FileNode) {
@@ -171,7 +282,20 @@ final class AppModel {
     }
 
     func reveal(_ node: FileNode) {
-        NSWorkspace.shared.activateFileViewerSelecting([node.url])
+        reveal(path: node.path)
+    }
+
+    func reveal(path: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    /// Shows the item on the map, opening the folder that contains it.
+    func showOnMap(_ node: FileNode) {
+        guard let root, let target = root.descendant(atPath: node.path) ?? root.descendant(atPath: (node.path as NSString).deletingLastPathComponent) else { return }
+        folder = target.isDirectory && target.path != node.path ? target : (target.parent ?? root)
+        selection = target.path == node.path ? target : nil
+        clearHover()
+        mode = .map
     }
 
     // MARK: - Layout
@@ -231,7 +355,9 @@ final class AppModel {
 
     /// Whether the item may be put in the basket at all.
     func canRemove(_ node: FileNode) -> Bool {
-        guard node !== root else { return false }
+        // Removing a cloud-only file would delete it from iCloud on every
+        // device without freeing any space here.
+        guard node.parent != nil, !node.isCloudOnly else { return false }
         let path = node.path
         return classifier.classify(path).level != .protected && !classifier.containsEssential(path)
     }
@@ -247,15 +373,29 @@ final class AppModel {
     }
 
     func addToBasket(_ node: FileNode) {
-        guard canRemove(node), !isInBasket(node) else { return }
-        basket.removeAll { $0.isDescendant(of: node) }
-        basket.append(node)
+        addToBasket([node])
+    }
+
+    func addToBasket(_ nodes: [FileNode]) {
+        var changed = false
+        for node in nodes where canRemove(node) && !isInBasket(node) {
+            basket.removeAll { $0.isDescendant(of: node) }
+            basket.append(node)
+            basketIDs.insert(ObjectIdentifier(node))
+            changed = true
+        }
+        guard changed else { return }
         basket.sort { $0.size > $1.size }
         syncBasket()
     }
 
     func removeFromBasket(_ node: FileNode) {
-        basket.removeAll { $0 === node }
+        removeFromBasket([node])
+    }
+
+    func removeFromBasket(_ nodes: [FileNode]) {
+        let ids = Set(nodes.map { ObjectIdentifier($0) })
+        basket.removeAll { ids.contains(ObjectIdentifier($0)) }
         syncBasket()
     }
 
@@ -277,52 +417,148 @@ final class AppModel {
         revision += 1
     }
 
-    /// Moves everything in the basket to the Trash and updates the tree.
+    // MARK: - Trash
+
+    /// Moves everything in the basket to the Trash and updates the trees.
     func trashBasket() {
-        trash(basket)
+        trash(basket.map { TrashTarget(node: $0) })
     }
 
     /// Moves the selected cleanup items to the Trash.
     func trashCleanupSelection() {
-        trash(selectedCleanupItems.map(\.node))
+        trash(selectedCleanupItems.map { TrashTarget(node: $0.node) })
     }
 
-    private func trash(_ nodes: [FileNode]) {
-        guard let root, !nodes.isEmpty, !isTrashing else { return }
-        let paths = nodes.map(\.path)
-        let trasher = Trasher(classifier: classifier, scanRoot: root.name)
+    private func trash(_ requested: [TrashTarget]) {
+        guard !requested.isEmpty, !isTrashing else { return }
+        // An item inside another selected item goes with it.
+        let paths = Set(requested.map(\.path))
+        let targets = requested.filter { target in
+            var parent = (target.path as NSString).deletingLastPathComponent
+            while parent.count > 1 {
+                if paths.contains(parent) { return false }
+                parent = (parent as NSString).deletingLastPathComponent
+            }
+            return true
+        }
+        let trasher = Trasher(classifier: classifier, scanRoot: "/")
+        let targetPaths = targets.map(\.path)
         isTrashing = true
 
         Task {
-            let results = await Task.detached(priority: .userInitiated) { trasher.trash(paths) }.value
-            for (node, outcome) in zip(nodes, results) {
+            let results = await Task.detached(priority: .userInitiated) { trasher.trash(targetPaths) }.value
+            for (target, outcome) in zip(targets, results) {
                 guard case .trashed(let destination) = outcome.result else { continue }
-                let parent = node.parent
-                let originalPath = node.path
-                node.detach()
+                // The same item can be on the map and in a personal-folder tree.
+                var nodes: [FileNode] = []
+                for tree in liveTrees {
+                    if let node = tree.descendant(atPath: target.path), !nodes.contains(where: { $0 === node }) {
+                        nodes.append(node)
+                    }
+                }
+                if let node = target.node, node.parent != nil, !nodes.contains(where: { $0 === node }) {
+                    nodes.append(node)
+                }
+                var placements: [(node: FileNode, parent: FileNode)] = []
+                for node in nodes {
+                    if let parent = node.parent {
+                        placements.append((node, parent))
+                        node.detach()
+                    }
+                }
                 if let destination {
                     history.insert(
-                        TrashRecord(node: node, parent: parent, originalPath: originalPath, trashURL: destination),
+                        TrashRecord(
+                            name: target.name, size: target.size, originalPath: target.path,
+                            trashURL: destination, placements: placements),
                         at: 0)
                 }
             }
-            if let current = folder, current !== root, !current.isDescendant(of: root) {
-                folder = root
-            }
-            if let selected = selection, selected !== root, !selected.isDescendant(of: root) {
-                selection = nil
+            if let root {
+                if let current = folder, current !== root, !current.isDescendant(of: root) {
+                    folder = root
+                }
+                if let selected = selection, selected !== root, !selected.isDescendant(of: root) {
+                    selection = nil
+                }
             }
             clearHover()
-            basket.removeAll { $0.parent == nil }
+            basket.removeAll { !isLive($0) }
             syncBasket()
-            refreshCleanup(resetSelection: false)
+            refreshDerived(resetSelection: false)
             refreshTrash()
             volume = VolumeInfo.startupDisk()
             outcomes = results
             isTrashing = false
             showReview = false
+            uninstallTarget = nil
             showOutcomes = true
         }
+    }
+
+    private var liveTrees: [FileNode] {
+        (root.map { [$0] } ?? []) + Array(folderRoots.values)
+    }
+
+    /// Whether the node is still part of one of the trees on screen.
+    private func isLive(_ node: FileNode) -> Bool {
+        var top = node
+        while let parent = top.parent { top = parent }
+        return liveTrees.contains { $0 === top }
+    }
+
+    private func refreshTrash() {
+        Task {
+            trashStatus = await Task.detached { TrashBin().status() }.value
+        }
+    }
+
+    /// Puts a trashed item back where it was and restores it in the trees.
+    func putBack(_ record: TrashRecord) {
+        do {
+            try Trasher.putBack(from: record.trashURL, to: record.originalPath)
+        } catch Trasher.PutBackError.destinationExists {
+            errorMessage = L("Something else is now at the original location: %@", record.originalPath)
+            return
+        } catch {
+            errorMessage = L("The item could not be put back: %@", record.originalPath)
+            history.removeAll { $0.id == record.id }
+            return
+        }
+        history.removeAll { $0.id == record.id }
+        for placement in record.placements where isLive(placement.parent) {
+            placement.node.attach(to: placement.parent)
+        }
+        revision += 1
+        refreshDerived(resetSelection: false)
+        refreshTrash()
+    }
+
+    /// Permanently deletes everything in the Trash.
+    func emptyTrash() {
+        guard !isTrashing else { return }
+        isTrashing = true
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { TrashBin().empty() }.value
+            history = []
+            if let node = root?.descendant(atPath: NSHomeDirectory() + "/.Trash") {
+                if let selected = selection, selected.isDescendant(of: node) { selection = nil }
+                if let current = folder, current.isDescendant(of: node) { folder = node }
+                node.removeAllContents()
+            }
+            clearHover()
+            revision += 1
+            isTrashing = false
+            if !result.failed.isEmpty {
+                errorMessage = L("%@ items in the Trash could not be deleted.", formatCount(result.failed.count))
+            }
+            volume = VolumeInfo.startupDisk()
+            refreshTrash()
+        }
+    }
+
+    func openTrash() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/.Trash", isDirectory: true))
     }
 
     // MARK: - Cleanup
@@ -361,7 +597,8 @@ final class AppModel {
         let running = NSWorkspace.shared.runningApplications.flatMap {
             [$0.bundleIdentifier, $0.localizedName].compactMap { $0 }
         }
-        cleanupGroups = CleanupFinder(runningApps: Set(running)).find(in: root)
+        cleanupGroups = CleanupFinder(runningApps: Set(running))
+            .find(in: root, installedBundleIDs: installedBundleIDs)
         if resetSelection {
             cleanupSelection = Set(
                 cleanupGroups.filter(\.isRegenerable).flatMap(\.items).filter { !$0.inUse }.map(\.id))
@@ -370,58 +607,154 @@ final class AppModel {
         }
     }
 
-    private func refreshTrash() {
+    /// Asks Spotlight for every installed app, which the orphan search needs.
+    private func loadInstalledBundleIDs() {
+        let scanned = root
         Task {
-            trashStatus = await Task.detached { TrashBin().status() }.value
+            let identifiers = await Task.detached { AppCatalog.spotlightBundleIDs() }.value
+            guard root === scanned, let identifiers else { return }
+            installedBundleIDs = identifiers
+            refreshCleanup(resetSelection: false)
         }
     }
 
-    /// Puts a trashed item back where it was and restores it in the tree.
-    func putBack(_ record: TrashRecord) {
-        do {
-            try Trasher.putBack(from: record.trashURL, to: record.originalPath)
-        } catch Trasher.PutBackError.destinationExists {
-            errorMessage = L("Something else is now at the original location: %@", record.originalPath)
-            return
-        } catch {
-            errorMessage = L("The item could not be put back: %@", record.originalPath)
-            history.removeAll { $0.id == record.id }
-            return
-        }
-        history.removeAll { $0.id == record.id }
-        if let root, let parent = record.parent, parent === root || parent.isDescendant(of: root) {
-            record.node.attach(to: parent)
-        }
-        revision += 1
-        refreshCleanup(resetSelection: false)
-        refreshTrash()
-    }
+    // MARK: - Personal folders
 
-    /// Permanently deletes everything in the Trash.
-    func emptyTrash() {
-        guard !isTrashing else { return }
-        isTrashing = true
+    /// Scans one of the personal folders in full detail (every file).
+    func loadFolder(_ which: UserFolder, force: Bool = false) {
+        guard force || folderRoots[which] == nil, !loadingFolders.contains(which) else { return }
+        loadingFolders.insert(which)
+        let path = which.path
         Task {
-            let result = await Task.detached(priority: .userInitiated) { TrashBin().empty() }.value
-            history = []
-            if let node = root?.descendant(atPath: NSHomeDirectory() + "/.Trash") {
-                if let selected = selection, selected.isDescendant(of: node) { selection = nil }
-                if let current = folder, current.isDescendant(of: node) { folder = node }
-                node.removeAllContents()
+            let result = await Task.detached(priority: .userInitiated) { () -> ScanResult? in
+                var options = DiskScanner.Options()
+                options.largeFileThreshold = 0
+                return try? DiskScanner(options: options).scan(path)
+            }.value
+            loadingFolders.remove(which)
+            if let result, !result.root.isInaccessible {
+                folderRoots[which] = result.root
+                folderCloudOnly[which] = result.stats.skippedCloud
+                folderUnreadable.remove(which)
+            } else {
+                folderRoots[which] = nil
+                folderUnreadable.insert(which)
             }
-            clearHover()
             revision += 1
-            isTrashing = false
-            if !result.failed.isEmpty {
-                errorMessage = L("%@ items in the Trash could not be deleted.", formatCount(result.failed.count))
-            }
-            volume = VolumeInfo.startupDisk()
-            refreshTrash()
         }
     }
 
-    func openTrash() {
-        NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/.Trash", isDirectory: true))
+    // MARK: - Apps
+
+    private func refreshApps() {
+        let scanned = root
+        runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        Task {
+            let found = await Task.detached { AppCatalog().apps(in: scanned) }.value
+            guard root === scanned else { return }
+            apps = found
+        }
+    }
+
+    func isRunning(_ app: InstalledApp) -> Bool {
+        runningBundleIDs.contains(app.bundleID)
+    }
+
+    /// Opens the uninstall sheet for an app, with everything it left in the Library.
+    func beginUninstall(_ app: InstalledApp) {
+        runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        leftovers = AppCatalog().leftovers(for: app, otherBundleIDs: apps.map(\.bundleID), root: root)
+        leftoverSelection = Set(leftovers.map(\.id))
+        uninstallTarget = app
+    }
+
+    func uninstallBytes(_ app: InstalledApp) -> Int64 {
+        app.size + leftovers.filter { leftoverSelection.contains($0.id) }.reduce(0) { $0 + $1.size }
+    }
+
+    func confirmUninstall(_ app: InstalledApp) {
+        var targets = [TrashTarget(path: app.path, size: app.size, node: root?.descendant(atPath: app.path))]
+        for leftover in leftovers where leftoverSelection.contains(leftover.id) {
+            targets.append(
+                TrashTarget(path: leftover.path, size: leftover.size, node: root?.descendant(atPath: leftover.path)))
+        }
+        trash(targets)
+    }
+
+    // MARK: - Duplicates
+
+    var duplicateWastedBytes: Int64 {
+        duplicateGroups.reduce(0) { $0 + $1.wasted }
+    }
+
+    func findDuplicates() {
+        guard let root, duplicateState != .searching else { return }
+        let finder = DuplicateFinder(classifier: classifier)
+        duplicateFinder = finder
+        duplicateState = .searching
+        duplicateProgress = 0
+        Task {
+            let poll = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    self.duplicateProgress = finder.progress.fraction
+                }
+            }
+            let groups = await Task.detached(priority: .userInitiated) { finder.find(in: root) }.value
+            poll.cancel()
+            guard duplicateFinder === finder, self.root === root else { return }
+            duplicateFinder = nil
+            duplicateGroups = groups.compactMap { group in
+                var group = group
+                group.files.removeAll { $0.parent == nil }
+                return group.files.count > 1 ? group : nil
+            }
+            duplicateState = .done
+        }
+    }
+
+    func cancelDuplicateSearch() {
+        duplicateFinder?.cancel()
+        duplicateFinder = nil
+        duplicateState = .idle
+    }
+
+    /// Replaces the extra copies of the given groups with clones of the
+    /// first copy: every file stays, the storage is shared.
+    func mergeAsClones(_ groups: [DuplicateGroup]) {
+        guard !isCloning, !groups.isEmpty else { return }
+        isCloning = true
+        let work = groups.map { group in
+            (original: group.files[0].path, copies: group.files.dropFirst().map { (node: $0, path: $0.path) })
+        }
+        Task {
+            let merged = await Task.detached(priority: .userInitiated) { () -> [FileNode] in
+                var done: [FileNode] = []
+                for item in work {
+                    for copy in item.copies {
+                        if (try? Deduplicator.replaceWithClone(original: item.original, duplicate: copy.path)) != nil {
+                            done.append(copy.node)
+                        }
+                    }
+                }
+                return done
+            }.value
+            let attempted = work.reduce(0) { $0 + $1.copies.count }
+            let saved = merged.reduce(Int64(0)) { $0 + $1.size }
+            for node in merged {
+                node.markAsShared()
+            }
+            basket.removeAll { !isLive($0) }
+            syncBasket()
+            refreshDerived(resetSelection: false)
+            volume = VolumeInfo.startupDisk()
+            isCloning = false
+            if merged.count == attempted {
+                errorMessage = L("%@ freed. %@ copies now share their storage; every file is still in its place.", formatBytes(saved), formatCount(merged.count))
+            } else {
+                errorMessage = L("%@ freed by %@ copies. %@ could not be merged (changed, compressed or on another volume) and were left untouched.", formatBytes(saved), formatCount(merged.count), formatCount(attempted - merged.count))
+            }
+        }
     }
 
     // MARK: - Full Disk Access

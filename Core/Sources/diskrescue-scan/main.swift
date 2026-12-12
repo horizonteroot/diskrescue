@@ -4,13 +4,16 @@ import Foundation
 // Command-line check of the scanner: prints timing, totals and the largest
 // folders two levels deep.
 //
-//   diskrescue-scan [path] [--top N]
+//   diskrescue-scan [path] [--top N] [--duplicates]
 
 var path = "/"
 var top = 12
+var findDuplicates = false
 var arguments = CommandLine.arguments.dropFirst().makeIterator()
 while let argument = arguments.next() {
-    if argument == "--top", let value = arguments.next(), let number = Int(value) {
+    if argument == "--duplicates" {
+        findDuplicates = true
+    } else if argument == "--top", let value = arguments.next(), let number = Int(value) {
         top = number
     } else {
         path = argument
@@ -44,6 +47,15 @@ do {
         print("\(human(child.size).padding(toLength: 10, withPad: " ", startingAt: 0)) \(child.path)  [\(label(child))]\(child.isInaccessible ? " (unreadable)" : "")")
         for grandchild in child.children.prefix(5) where grandchild.size > 0 {
             print("    \(human(grandchild.size).padding(toLength: 10, withPad: " ", startingAt: 0)) \(grandchild.name)  [\(label(grandchild))]")
+        }
+    }
+    if findDuplicates {
+        let started = Date()
+        let groups = DuplicateFinder(classifier: classifier).find(in: result.root)
+        let wasted = groups.reduce(Int64(0)) { $0 + $1.wasted }
+        print("Duplicates: \(groups.count) groups, \(human(wasted)) in extra copies, found in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        for group in groups.prefix(top) {
+            print("  \(group.files.count) x \(human(group.fileSize))  \(group.files[0].path)")
         }
     }
 } catch {

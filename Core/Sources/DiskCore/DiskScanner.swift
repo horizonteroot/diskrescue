@@ -39,20 +39,37 @@ public final class DiskScanner: @unchecked Sendable {
     }
 
     public struct Progress: Sendable {
+        public struct Folder: Sendable, Identifiable {
+            /// Path relative to the scanned folder.
+            public let name: String
+            public let bytes: Int64
+            public var id: String { name }
+        }
+
         public var files = 0
         public var bytes: Int64 = 0
         public var currentPath = ""
+        /// Running totals of the folders near the top of the scanned tree,
+        /// largest first. A folder's total leaves out the subfolders that
+        /// are listed on their own.
+        public var folders: [Folder] = []
+        /// The folders that take the most space so far, largest first.
+        public var topFolders: [Folder] { Array(folders.prefix(8)) }
 
-        public init(files: Int = 0, bytes: Int64 = 0, currentPath: String = "") {
+        public init(files: Int = 0, bytes: Int64 = 0, currentPath: String = "", folders: [Folder] = []) {
             self.files = files
             self.bytes = bytes
             self.currentPath = currentPath
+            self.folders = folders
         }
     }
 
     private struct Work {
         let node: FileNode
         let path: String
+        var depth = 0
+        /// Index of the folder near the top that this directory counts towards.
+        var group = -1
     }
 
     private struct LinkKey: Hashable {
@@ -73,6 +90,11 @@ public final class DiskScanner: @unchecked Sendable {
     private var stats = ScanStats()
     private var currentPath = ""
     private var cancelled = false
+    private var groupNames: [String] = []
+    private var groupBytes: [Int64] = []
+    /// Folders down to this depth get their own running total.
+    private var groupDepth = 2
+    private var rootPrefixLength = 0
 
     private let dedupeLock = NSLock()
     private var seenLinks = Set<LinkKey>()
@@ -91,7 +113,14 @@ public final class DiskScanner: @unchecked Sendable {
     }
 
     public var progress: Progress {
-        stateLock.withLock { Progress(files: stats.files, bytes: stats.bytes, currentPath: currentPath) }
+        stateLock.withLock {
+            let top = zip(groupNames, groupBytes)
+                .filter { $0.1 > 0 }
+                .sorted { $0.1 > $1.1 }
+                .prefix(600)
+                .map { Progress.Folder(name: $0.0, bytes: $0.1) }
+            return Progress(files: stats.files, bytes: stats.bytes, currentPath: currentPath, folders: top)
+        }
     }
 
     public func cancel() {
@@ -113,7 +142,9 @@ public final class DiskScanner: @unchecked Sendable {
             throw ScanError.notADirectory(rootPath)
         }
         allowedDevices = [info.st_dev]
+        rootPrefixLength = rootPath == "/" ? 1 : rootPath.count + 1
         if rootPath == "/" {
+            groupDepth = 3
             exclusions = Self.rootExclusions
             var dataInfo = stat()
             if lstat("/System/Volumes/Data", &dataInfo) == 0 {
@@ -179,6 +210,7 @@ public final class DiskScanner: @unchecked Sendable {
         let prefix = work.path == "/" ? "/" : work.path + "/"
         var children: [FileNode] = []
         var subdirectories: [Work] = []
+        let childDepth = work.depth + 1
         var looseBytes: Int64 = 0
         var looseCount = 0
         var fileCount = 0
@@ -206,14 +238,15 @@ public final class DiskScanner: @unchecked Sendable {
                 if !exclusions.isEmpty && exclusions.contains(path) { return }
                 let child = FileNode(name: name, kind: .directory, modified: entry.modified, parent: node)
                 children.append(child)
-                subdirectories.append(Work(node: child, path: path))
+                subdirectories.append(Work(node: child, path: path, depth: childDepth, group: work.group))
             } else if entry.isRegularFile {
                 let size = countedSize(of: entry)
                 fileCount += 1
                 bytes += size
                 if size >= options.largeFileThreshold {
                     let child = FileNode(
-                        name: String(cString: entry.name), kind: .file, modified: entry.modified, parent: node)
+                        name: String(cString: entry.name), kind: .file, modified: entry.modified, parent: node,
+                        isCloudOnly: entry.isDataless)
                     child.size = size
                     child.fileCount = 1
                     children.append(child)
@@ -240,6 +273,16 @@ public final class DiskScanner: @unchecked Sendable {
             stats.skippedMounts += mounts
             stats.skippedCloud += cloud
             currentPath = work.path
+            if work.group >= 0 {
+                groupBytes[work.group] += bytes
+            }
+            if childDepth <= groupDepth {
+                for index in subdirectories.indices {
+                    subdirectories[index].group = groupNames.count
+                    groupNames.append(String(subdirectories[index].path.dropFirst(rootPrefixLength)))
+                    groupBytes.append(0)
+                }
+            }
         }
         return subdirectories
     }

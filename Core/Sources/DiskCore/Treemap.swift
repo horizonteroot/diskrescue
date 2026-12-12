@@ -101,7 +101,7 @@ public enum Treemap {
 
     /// Splits `rect` into rectangles with the given areas (descending order,
     /// summing to at most the area of `rect`).
-    static func squarify(_ areas: [Double], in rect: CGRect) -> [CGRect] {
+    public static func squarify(_ areas: [Double], in rect: CGRect) -> [CGRect] {
         var result = [CGRect](repeating: .zero, count: areas.count)
         var free = rect
         var start = 0

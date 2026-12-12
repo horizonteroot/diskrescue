@@ -21,6 +21,7 @@ public struct CleanupGroup: Identifiable, Sendable {
         case xcode
         case logs
         case installers
+        case orphans
     }
 
     public let kind: Kind
@@ -28,9 +29,9 @@ public struct CleanupGroup: Identifiable, Sendable {
 
     public var id: Kind { kind }
     public var size: Int64 { items.reduce(0) { $0 + $1.size } }
-    /// Everything in the group is regenerated automatically. Installers are
-    /// not: they are offered, never preselected.
-    public var isRegenerable: Bool { kind != .installers }
+    /// Everything in the group is regenerated automatically. Installers and
+    /// leftovers of removed apps are not: they are offered, never preselected.
+    public var isRegenerable: Bool { kind != .installers && kind != .orphans }
 }
 
 /// Finds what can be cleaned in an already scanned tree. It only reads the
@@ -54,7 +55,9 @@ public struct CleanupFinder: Sendable {
         self.minimumSize = minimumSize
     }
 
-    public func find(in root: FileNode) -> [CleanupGroup] {
+    /// - Parameter installedBundleIDs: identifiers of every app on the Mac;
+    ///   when given, data of apps that are no longer installed is listed too.
+    public func find(in root: FileNode, installedBundleIDs: Set<String>? = nil) -> [CleanupGroup] {
         var groups: [CleanupGroup.Kind: [CleanupItem]] = [:]
         func add(_ kind: CleanupGroup.Kind, _ node: FileNode, title: String? = nil, inUse: Bool = false) {
             guard node.size >= minimumSize else { return }
@@ -133,9 +136,43 @@ public struct CleanupFinder: Sendable {
             }
         }
 
+        if let installedBundleIDs {
+            let installed = Set(installedBundleIDs.map { $0.lowercased() })
+            for folder in ["Application Support", "Containers", "Group Containers", "HTTPStorages", "WebKit", "Saved Application State"] {
+                for node in children("Library/" + folder) {
+                    guard let identifier = AppCatalog.bundleIdentifier(fromEntryName: node.name),
+                        AppCatalog.isOrphan(identifier, installed: installed)
+                    else { continue }
+                    add(.orphans, node, title: folder + " › " + node.name)
+                }
+            }
+        }
+
         return CleanupGroup.Kind.allCases.compactMap { kind in
             guard let items = groups[kind], !items.isEmpty else { return nil }
             return CleanupGroup(kind: kind, items: items.sorted { $0.size > $1.size })
         }
+    }
+}
+
+/// Finds big files among the user's own data.
+public enum LargeFileFinder {
+    /// Files of at least `minimumSize` that need a review (not caches, not
+    /// system files, not inside app bundles), largest first.
+    public static func find(
+        in root: FileNode, classifier: SafetyClassifier, minimumSize: Int64 = 50 << 20, limit: Int = 1000
+    ) -> [FileNode] {
+        var found: [FileNode] = []
+        searchRoot(in: root, home: classifier.home).forEachFile { file in
+            if file.size >= minimumSize { found.append(file) }
+        }
+        found = found.filter { classifier.classify($0.path).level == .review }
+        found.sort { $0.size > $1.size }
+        return Array(found.prefix(limit))
+    }
+
+    /// The user's home when the scan covers it, otherwise the scanned folder.
+    static func searchRoot(in root: FileNode, home: String) -> FileNode {
+        root.descendant(atPath: home) ?? root
     }
 }

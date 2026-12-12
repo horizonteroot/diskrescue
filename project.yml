@@ -28,6 +28,10 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 Horizonte Root. MIT License."
         INFOPLIST_KEY_CFBundleDisplayName: DiskRescue
+        INFOPLIST_KEY_NSDesktopFolderUsageDescription: "DiskRescue reads your Desktop to show what takes space in it."
+        INFOPLIST_KEY_NSDocumentsFolderUsageDescription: "DiskRescue reads your Documents folder to show what takes space in it."
+        INFOPLIST_KEY_NSDownloadsFolderUsageDescription: "DiskRescue reads your Downloads folder to show what takes space in it."
+        INFOPLIST_KEY_NSRemovableVolumesUsageDescription: "DiskRescue reads the folders you choose to scan."
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: NO

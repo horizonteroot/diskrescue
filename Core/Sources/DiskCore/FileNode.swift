@@ -22,6 +22,9 @@ public final class FileNode: @unchecked Sendable, Identifiable {
     public let isPackage: Bool
     /// Modification time, seconds since 1970.
     public let modified: Int64
+    /// A cloud placeholder: listed in the folder but with no content on
+    /// this Mac. Reading it would download it.
+    public let isCloudOnly: Bool
 
     public internal(set) weak var parent: FileNode?
     public internal(set) var children: [FileNode] = []
@@ -40,7 +43,8 @@ public final class FileNode: @unchecked Sendable, Identifiable {
     public var id: ObjectIdentifier { ObjectIdentifier(self) }
     public var isDirectory: Bool { kind == .directory }
 
-    init(name: String, kind: Kind, modified: Int64, parent: FileNode?) {
+    init(name: String, kind: Kind, modified: Int64, parent: FileNode?, isCloudOnly: Bool = false) {
+        self.isCloudOnly = isCloudOnly
         self.name = name
         self.kind = kind
         self.modified = modified
@@ -130,6 +134,35 @@ public final class FileNode: @unchecked Sendable, Identifiable {
             node.fileCount -= removedCount
             cursor = node.parent
         }
+    }
+
+    /// Calls `body` for every file node below this one. Packages are not
+    /// entered unless `descendInto` says so.
+    public func forEachFile(descendInto: (FileNode) -> Bool = { !$0.isPackage }, _ body: (FileNode) -> Void) {
+        var stack = [self]
+        while let node = stack.popLast() {
+            for child in node.children {
+                if !child.isDirectory {
+                    body(child)
+                } else if descendInto(child) {
+                    stack.append(child)
+                }
+            }
+        }
+    }
+
+    /// Records that this file now shares its storage with a clone: it stays
+    /// on disk but no longer takes space of its own, so it leaves the map.
+    public func markAsShared() {
+        guard let parent, kind == .file else { return }
+        parent.children.removeAll { $0 === self }
+        parent.looseCount += 1
+        var cursor: FileNode? = parent
+        while let node = cursor {
+            node.size -= size
+            cursor = node.parent
+        }
+        self.parent = nil
     }
 
     /// The node for an absolute path at or below this one, if it has a node.

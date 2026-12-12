@@ -1,4 +1,5 @@
 import DiskCore
+import QuickLook
 import SwiftUI
 
 struct ContentView: View {
@@ -20,6 +21,11 @@ struct ContentView: View {
             ReviewSheet()
                 .environment(model)
         }
+        .sheet(item: $model.uninstallTarget) { app in
+            UninstallSheet(app: app)
+                .environment(model)
+        }
+        .quickLookPreview($model.previewURL)
         .sheet(isPresented: $model.showOutcomes) {
             OutcomeSheet()
                 .environment(model)
@@ -41,135 +47,6 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Welcome
-
-struct WelcomeView: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        VStack(spacing: 22) {
-            Image(systemName: "internaldrive")
-                .font(.system(size: 52, weight: .light))
-                .foregroundStyle(.secondary)
-            Text("See what fills your disk")
-                .font(.largeTitle.weight(.semibold))
-            Text("DiskRescue maps every folder by size and shows what is safe to remove. Nothing is deleted without your review, and everything goes to the Trash.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 520)
-
-            if let volume = model.volume {
-                DiskUsageBar(volume: volume)
-                    .frame(maxWidth: 520)
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    model.scan("/")
-                } label: {
-                    Label("Scan Whole Disk", systemImage: "magnifyingglass")
-                        .padding(.horizontal, 8)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .keyboardShortcut(.defaultAction)
-
-                Button("Scan Home Folder") { model.scan(NSHomeDirectory()) }
-                    .controlSize(.large)
-                Button("Choose Folder…") { model.chooseFolderAndScan() }
-                    .controlSize(.large)
-            }
-
-            if !model.hasFullDiskAccess {
-                FullDiskAccessNotice()
-                    .frame(maxWidth: 520)
-            }
-        }
-        .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-struct DiskUsageBar: View {
-    let volume: VolumeInfo
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            GeometryReader { geometry in
-                let fraction = volume.total > 0 ? CGFloat(volume.used) / CGFloat(volume.total) : 0
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    Capsule()
-                        .fill(fraction > 0.9 ? Color.red : Color.accentColor)
-                        .frame(width: max(8, geometry.size.width * fraction))
-                }
-            }
-            .frame(height: 10)
-            HStack {
-                Text(verbatim: L("%@ used of %@", formatBytes(volume.used), formatBytes(volume.total)))
-                Spacer()
-                Text(verbatim: L("%@ free", formatBytes(volume.available)))
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-    }
-}
-
-struct FullDiskAccessNotice: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "lock.shield")
-                .font(.title2)
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Full Disk Access is off")
-                    .font(.headline)
-                Text("Without it macOS hides some folders (Mail, Photos, other apps' data) and they will be missing from the map. Turn it on for DiskRescue in System Settings, then scan again.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Open System Settings") { model.openFullDiskAccessSettings() }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-// MARK: - Scanning
-
-struct ScanningView: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        VStack(spacing: 16) {
-            ProgressView()
-                .controlSize(.large)
-            Text(verbatim: formatBytes(model.progress.bytes))
-                .font(.system(size: 40, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .contentTransition(.numericText())
-            Text(verbatim: L("%@ files scanned", formatCount(model.progress.files)))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            Text(verbatim: model.progress.currentPath)
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 560)
-            Button("Cancel") { model.cancelScan() }
-                .keyboardShortcut(.cancelAction)
-        }
-        .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
 // MARK: - Explorer
 
 struct ExplorerView: View {
@@ -180,6 +57,8 @@ struct ExplorerView: View {
             HeaderBar()
             Divider()
             switch model.mode {
+            case .overview:
+                OverviewView()
             case .map:
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
@@ -191,14 +70,23 @@ struct ExplorerView: View {
                     SidebarView()
                         .frame(width: 340)
                 }
-                if !model.basket.isEmpty {
-                    Divider()
-                    BasketBar()
-                }
             case .cleanup:
                 CleanupView()
+            case .folders:
+                FoldersView()
+            case .apps:
+                AppsView()
+            case .largeFiles:
+                LargeFilesView()
+            case .duplicates:
+                DuplicatesView()
+            }
+            if !model.basket.isEmpty {
+                Divider()
+                BasketBar()
             }
         }
+        .background(.background)
     }
 }
 
@@ -209,20 +97,27 @@ struct HeaderBar: View {
         @Bindable var model = model
         HStack(spacing: 10) {
             Picker("", selection: $model.mode) {
+                Text("Summary").tag(AppModel.Mode.overview)
                 Text("Map").tag(AppModel.Mode.map)
                 Text("Cleanup").tag(AppModel.Mode.cleanup)
+                Text("Folders").tag(AppModel.Mode.folders)
+                Text("Apps").tag(AppModel.Mode.apps)
+                Text("Large Files").tag(AppModel.Mode.largeFiles)
+                Text("Duplicates").tag(AppModel.Mode.duplicates)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
 
-            Button {
-                model.goUp()
-            } label: {
-                Image(systemName: "chevron.up")
+            if model.mode == .map {
+                Button {
+                    model.goUp()
+                } label: {
+                    Image(systemName: "chevron.up")
+                }
+                .disabled(model.folder?.parent == nil)
+                .help("Enclosing Folder")
             }
-            .disabled(model.folder?.parent == nil || model.mode != .map)
-            .help("Enclosing Folder")
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
@@ -251,6 +146,8 @@ struct HeaderBar: View {
                 Text(verbatim: L("%@ free", formatBytes(volume.available)))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
             }
             Menu {
                 Button("Scan Whole Disk") { model.scan("/") }

@@ -235,7 +235,7 @@ private struct HistoryCard: View {
             ForEach(model.history) { record in
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: record.node.name)
+                        Text(verbatim: record.name)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text(verbatim: record.originalPath)
@@ -245,7 +245,7 @@ private struct HistoryCard: View {
                             .truncationMode(.head)
                     }
                     Spacer()
-                    Text(verbatim: formatBytes(record.node.size))
+                    Text(verbatim: formatBytes(record.size))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                     Button("Put Back") { model.putBack(record) }
@@ -269,6 +269,7 @@ extension CleanupGroup.Kind {
         case .xcode: return L("Xcode build data")
         case .logs: return L("Logs")
         case .installers: return L("Installers in Downloads")
+        case .orphans: return L("Data from apps that are no longer installed")
         }
     }
 
@@ -286,6 +287,8 @@ extension CleanupGroup.Kind {
             return L("Old log files written by apps.")
         case .installers:
             return L("Disk images and installers. Not selected by default: tick the ones whose app is already installed.")
+        case .orphans:
+            return L("Folders named after an app that is not on this Mac any more. Not selected by default: some belong to command-line tools or plug-ins, so check each one.")
         }
     }
 }
