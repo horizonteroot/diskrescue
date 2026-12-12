@@ -1,0 +1,115 @@
+import Foundation
+
+/// One entry of the scanned tree.
+///
+/// Only directories and files at or above the scanner's large-file threshold
+/// get a node. Smaller files are folded into their directory's `looseBytes`
+/// and `looseCount`, which keeps a whole-disk tree small enough to hold in
+/// memory and to draw.
+///
+/// During a scan each node is written by exactly one worker thread; after the
+/// scan the tree is only mutated from the caller's thread (`detach`).
+public final class FileNode: @unchecked Sendable, Identifiable {
+    public enum Kind: UInt8, Sendable {
+        case directory
+        case file
+    }
+
+    /// Last path component. The root node holds the full root path.
+    public let name: String
+    public let kind: Kind
+    /// Looks like a single item in Finder (`.app`, `.photoslibrary`, ...).
+    public let isPackage: Bool
+    /// Modification time, seconds since 1970.
+    public let modified: Int64
+
+    public internal(set) weak var parent: FileNode?
+    public internal(set) var children: [FileNode] = []
+
+    /// Allocated bytes of this entry and everything below it.
+    public internal(set) var size: Int64 = 0
+    /// Number of regular files at or below this entry.
+    public internal(set) var fileCount: Int = 0
+    /// Allocated bytes of the small files directly inside this directory.
+    public internal(set) var looseBytes: Int64 = 0
+    /// Number of small files directly inside this directory.
+    public internal(set) var looseCount: Int = 0
+    /// The directory could not be opened (usually a privacy restriction).
+    public internal(set) var isInaccessible = false
+
+    public var id: ObjectIdentifier { ObjectIdentifier(self) }
+    public var isDirectory: Bool { kind == .directory }
+
+    init(name: String, kind: Kind, modified: Int64, parent: FileNode?) {
+        self.name = name
+        self.kind = kind
+        self.modified = modified
+        self.parent = parent
+        self.isPackage = kind == .directory && FileNode.isPackageName(name)
+    }
+
+    /// Absolute path, rebuilt from the chain of parents.
+    public var path: String {
+        var parts: [String] = []
+        var cursor: FileNode? = self
+        while let node = cursor {
+            parts.append(node.name)
+            cursor = node.parent
+        }
+        let root = parts.removeLast()
+        guard !parts.isEmpty else { return root }
+        return (root == "/" ? "" : root) + "/" + parts.reversed().joined(separator: "/")
+    }
+
+    public var url: URL { URL(fileURLWithPath: path, isDirectory: isDirectory) }
+
+    /// Ancestors from the root down to this node's parent.
+    public var ancestors: [FileNode] {
+        var chain: [FileNode] = []
+        var cursor = parent
+        while let node = cursor {
+            chain.append(node)
+            cursor = node.parent
+        }
+        return chain.reversed()
+    }
+
+    public func isDescendant(of other: FileNode) -> Bool {
+        var cursor = parent
+        while let node = cursor {
+            if node === other { return true }
+            cursor = node.parent
+        }
+        return false
+    }
+
+    /// Removes this node from the tree and subtracts its totals from every
+    /// ancestor. Call after the item has actually been removed from disk.
+    public func detach() {
+        guard let parent else { return }
+        if let index = parent.children.firstIndex(where: { $0 === self }) {
+            parent.children.remove(at: index)
+        }
+        var cursor: FileNode? = parent
+        while let node = cursor {
+            node.size -= size
+            node.fileCount -= fileCount
+            cursor = node.parent
+        }
+        self.parent = nil
+    }
+
+    private static let packageExtensions: Set<String> = [
+        "app", "appex", "bundle", "framework", "plugin", "kext", "xpc",
+        "photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary",
+        "fcpbundle", "logicx", "band", "xcarchive", "xcodeproj",
+        "xcworkspace", "playground", "lrdata", "lrlibrary", "sparsebundle",
+        "pkg", "mpkg", "prefPane", "qlgenerator", "saver", "component", "vst3",
+    ]
+
+    static func isPackageName(_ name: String) -> Bool {
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+        let ext = name[name.index(after: dot)...]
+        return packageExtensions.contains(String(ext)) || packageExtensions.contains(ext.lowercased())
+    }
+}
