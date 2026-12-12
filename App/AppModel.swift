@@ -145,12 +145,20 @@ final class AppModel {
     var confirmCloneAll = false
     private(set) var isCloning = false
 
+    // Comparison with earlier scans of the same folder
+    private(set) var earlierScans: [ScanHistoryStore.Entry] = []
+    private(set) var comparisonBase: ScanHistoryStore.Entry?
+    private(set) var comparison: ScanComparison?
+
     let classifier = SafetyClassifier()
 
     @ObservationIgnored private var scanner: DiskScanner?
     @ObservationIgnored private var duplicateFinder: DuplicateFinder?
     @ObservationIgnored private var installedBundleIDs: Set<String>?
     @ObservationIgnored private var basketIDs = Set<ObjectIdentifier>()
+    @ObservationIgnored private var currentSnapshot: ScanSnapshot?
+    @ObservationIgnored private var lastScanIsRecorded = false
+    @ObservationIgnored private let scanHistory = AppModel.makeScanHistory()
     @ObservationIgnored private var layoutKey: LayoutKey?
     @ObservationIgnored private var layoutCells: [DisplayCell] = []
 
@@ -206,6 +214,7 @@ final class AppModel {
                 refreshDerived(resetSelection: true)
                 refreshTrash()
                 loadInstalledBundleIDs()
+                recordScan(scan.root)
                 if mode == .folders { loadFolder(userFolder) }
             case .failure(let error):
                 if (error as? ScanError) != .cancelled {
@@ -237,6 +246,59 @@ final class AppModel {
         }
     }
 
+    // MARK: - Scan history
+
+    /// Saves the sizes of this scan and compares them with the scan before.
+    private func recordScan(_ scanned: FileNode) {
+        let snapshot = ScanSnapshot.capture(
+            root: scanned, freeBytes: VolumeInfo.startupDisk()?.available,
+            fullDiskAccess: AppModel.probeFullDiskAccess())
+        let store = scanHistory
+        currentSnapshot = snapshot
+        earlierScans = []
+        comparisonBase = nil
+        comparison = nil
+        lastScanIsRecorded = !CommandLine.arguments.contains("--history-dir")
+        if lastScanIsRecorded {
+            UserDefaults.standard.set(snapshot.date.timeIntervalSince1970, forKey: SettingsKey.lastScanDate)
+        }
+        Task {
+            let (earlier, previous) = await Task.detached { () -> ([ScanHistoryStore.Entry], ScanSnapshot?) in
+                let previous = store.entries(forRoot: snapshot.rootPath).first.flatMap { store.load($0) }
+                let saved = try? store.save(snapshot)
+                return (store.entries(forRoot: snapshot.rootPath).filter { $0.url != saved?.url }, previous)
+            }.value
+            guard root === scanned else { return }
+            earlierScans = earlier
+            if let previous {
+                comparisonBase = earlier.first
+                comparison = ScanComparison(previous: previous, current: snapshot)
+            }
+        }
+    }
+
+    /// Compares the current scan with another of the earlier ones.
+    func compare(with entry: ScanHistoryStore.Entry) {
+        guard let snapshot = currentSnapshot, entry != comparisonBase else { return }
+        let store = scanHistory
+        Task {
+            guard let previous = await Task.detached(operation: { store.load(entry) }).value,
+                currentSnapshot == snapshot
+            else { return }
+            comparisonBase = entry
+            comparison = ScanComparison(previous: previous, current: snapshot)
+        }
+    }
+
+    /// `--history-dir <path>` keeps test scans out of the real history.
+    private static func makeScanHistory() -> ScanHistoryStore {
+        let arguments = CommandLine.arguments
+        if let flag = arguments.firstIndex(of: "--history-dir"), flag + 1 < arguments.count {
+            return ScanHistoryStore(directory: URL(fileURLWithPath: arguments[flag + 1], isDirectory: true))
+        }
+        return .standard()
+    }
+
     /// Everything computed from the trees: recomputed after each change.
     private func refreshDerived(resetSelection: Bool) {
         refreshCleanup(resetSelection: resetSelection)
@@ -253,6 +315,10 @@ final class AppModel {
             return group.files.count > 1 ? group : nil
         }
         refreshApps()
+        if lastScanIsRecorded {
+            // What the menu bar item and the low-space alert quote.
+            UserDefaults.standard.set(Double(cleanupRegenerableBytes), forKey: SettingsKey.lastScanRegenerable)
+        }
     }
 
     // MARK: - Navigation
@@ -291,9 +357,13 @@ final class AppModel {
 
     /// Shows the item on the map, opening the folder that contains it.
     func showOnMap(_ node: FileNode) {
-        guard let root, let target = root.descendant(atPath: node.path) ?? root.descendant(atPath: (node.path as NSString).deletingLastPathComponent) else { return }
-        folder = target.isDirectory && target.path != node.path ? target : (target.parent ?? root)
-        selection = target.path == node.path ? target : nil
+        showOnMap(path: node.path)
+    }
+
+    func showOnMap(path: String) {
+        guard let root, let target = root.descendant(atPath: path) ?? root.descendant(atPath: (path as NSString).deletingLastPathComponent) else { return }
+        folder = target.isDirectory && target.path != path ? target : (target.parent ?? root)
+        selection = target.path == path ? target : nil
         clearHover()
         mode = .map
     }

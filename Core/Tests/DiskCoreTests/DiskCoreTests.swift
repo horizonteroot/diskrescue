@@ -602,3 +602,94 @@ final class Scratch {
         #expect(hogs.first?.size == home.allocated("Library/Application Support/Garmin/Express/Maps/a.img") * 2)
     }
 }
+
+@Suite struct ScanHistoryTests {
+    private func snapshot(_ sizes: [String: Int64], at seconds: TimeInterval, free: Int64? = nil, access: Bool = true)
+        -> ScanSnapshot
+    {
+        ScanSnapshot(
+            date: Date(timeIntervalSince1970: seconds), rootPath: "/r", totalBytes: sizes["/r"] ?? 0,
+            freeBytes: free, fullDiskAccess: access, minimumSize: 50, sizes: sizes)
+    }
+
+    @Test func captureRecordsItemsAboveTheMinimumAndTreatsPackagesAsOne() throws {
+        let scratch = try Scratch()
+        try scratch.file("big/a.bin", bytes: 300_000)
+        try scratch.file("big/deep/b.bin", bytes: 200_000)
+        try scratch.file("small/c.bin", bytes: 10_000)
+        try scratch.file("Tool.app/Contents/d.bin", bytes: 250_000)
+        var options = DiskScanner.Options()
+        options.largeFileThreshold = 0
+        let root = try DiskScanner(options: options).scan(scratch.path).root
+
+        let snapshot = ScanSnapshot.capture(root: root, freeBytes: 5, minimumSize: 100_000)
+        #expect(snapshot.rootPath == scratch.path)
+        #expect(snapshot.totalBytes == root.size)
+        #expect(snapshot.sizes[scratch.path] == root.size)
+        #expect(snapshot.sizes[scratch.path + "/big"] != nil)
+        #expect(snapshot.sizes[scratch.path + "/big/a.bin"] == scratch.allocated("big/a.bin"))
+        #expect(snapshot.sizes[scratch.path + "/big/deep/b.bin"] != nil)
+        #expect(snapshot.sizes[scratch.path + "/small"] == nil)
+        #expect(snapshot.sizes[scratch.path + "/Tool.app"] != nil)
+        #expect(snapshot.sizes[scratch.path + "/Tool.app/Contents"] == nil)
+
+        let shallow = ScanSnapshot.capture(root: root, minimumSize: 100_000, maxDepth: 1)
+        #expect(shallow.sizes[scratch.path + "/big"] != nil)
+        #expect(shallow.sizes[scratch.path + "/big/a.bin"] == nil)
+    }
+
+    @Test func comparisonPointsAtTheDeepestPlaceResponsible() throws {
+        let before = snapshot(
+            ["/r": 5000, "/r/a": 3000, "/r/a/x": 2000, "/r/a/y": 1000, "/r/b": 1500, "/r/gone": 500], at: 1000,
+            free: 900)
+        let after = snapshot(
+            ["/r": 6600, "/r/a": 4000, "/r/a/x": 3000, "/r/a/y": 1000, "/r/b": 1650, "/r/c": 400, "/r/c/new": 380,
+             "/r/spread": 550, "/r/spread/p": 60, "/r/spread/q": 60], at: 2000, free: 700)
+        let comparison = try #require(ScanComparison(previous: before, current: after, minimumDelta: 100))
+
+        #expect(comparison.totalDelta == 1600)
+        #expect(comparison.freeDelta == -200)
+        #expect(!comparison.accessChanged)
+        // /r/a is explained by /r/a/x and /r/c by /r/c/new; /r/spread grew
+        // in pieces too small to count, so the folder itself is reported.
+        #expect(comparison.changes.map(\.path) == ["/r/a/x", "/r/spread", "/r/gone", "/r/c/new", "/r/b"])
+        let gone = try #require(comparison.changes.first { $0.path == "/r/gone" })
+        #expect(gone.after == nil && gone.delta == -500)
+        let new = try #require(comparison.changes.first { $0.path == "/r/c/new" })
+        #expect(new.before == nil && new.delta == 380)
+
+        #expect(ScanComparison(previous: before, current: after, minimumDelta: 100, limit: 2)?.changes.count == 2)
+    }
+
+    @Test func comparisonNeedsTheSameRootAndFlagsAccessChanges() {
+        let before = snapshot(["/r": 10], at: 1, access: false)
+        var other = snapshot(["/r": 10], at: 2)
+        #expect(ScanComparison(previous: before, current: other)?.accessChanged == true)
+        #expect(ScanComparison(previous: before, current: other)?.freeDelta == nil)
+        other.rootPath = "/elsewhere"
+        #expect(ScanComparison(previous: before, current: other) == nil)
+    }
+
+    @Test func storeKeepsSnapshotsPerRootAndThinsOldOnes() throws {
+        let scratch = try Scratch()
+        var store = ScanHistoryStore(directory: URL(fileURLWithPath: scratch.path + "/history"))
+        store.keepRecent = 2
+        store.keepTotal = 3
+        #expect(store.entries(forRoot: "/r").isEmpty)
+
+        let day: TimeInterval = 86_400
+        // Three scans on day 10, then one on each of days 11, 12 and 13.
+        for seconds in [10 * day, 10 * day + 60, 10 * day + 120, 11 * day, 12 * day, 13 * day] {
+            try store.save(snapshot(["/r": Int64(seconds)], at: seconds))
+        }
+        var elsewhere = snapshot(["/r": 1], at: 5 * day)
+        elsewhere.rootPath = "/elsewhere"
+        try store.save(elsewhere)
+
+        let entries = store.entries(forRoot: "/r")
+        // The two newest, then one a day until three are kept in total.
+        #expect(entries.map(\.date.timeIntervalSince1970) == [13 * day, 12 * day, 11 * day])
+        #expect(store.load(entries[0])?.sizes["/r"] == Int64(13 * day))
+        #expect(store.entries(forRoot: "/elsewhere").count == 1)
+    }
+}

@@ -41,6 +41,8 @@ struct OverviewView: View {
                 }
                 .card()
 
+                ChangesSection()
+
                 Text("Where the space goes, and why")
                     .font(.title2.weight(.bold))
                     .padding(.top, 6)
@@ -313,6 +315,146 @@ private struct HogRow: View {
         let folder = (hog.path as NSString).deletingLastPathComponent
         let home = NSHomeDirectory()
         return folder.hasPrefix(home) ? "~" + folder.dropFirst(home.count) : folder
+    }
+}
+
+/// What grew and what shrank since an earlier scan of the same folder.
+private struct ChangesSection: View {
+    @Environment(AppModel.self) private var model
+
+    private static let growth = Color(red: 0.88, green: 0.32, blue: 0.24)
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("What changed since the last scan")
+                .font(.title2.weight(.bold))
+            Spacer()
+            if model.earlierScans.count > 1, let base = model.comparisonBase {
+                Menu {
+                    ForEach(model.earlierScans) { entry in
+                        Button(Self.dateText(entry.date)) { model.compare(with: entry) }
+                    }
+                } label: {
+                    Text(verbatim: L("Compared with %@", Self.dateText(base.date)))
+                }
+                .fixedSize()
+            }
+        }
+        .padding(.top, 6)
+
+        if let comparison = model.comparison {
+            VStack(spacing: 0) {
+                summary(comparison)
+                ForEach(comparison.changes) { change in
+                    Divider()
+                    row(change)
+                }
+            }
+            .card()
+        } else {
+            Text("This is the first scan of this folder. From the next one on, this section shows what grew and what shrank.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func summary(_ comparison: ScanComparison) -> some View {
+        let delta = comparison.totalDelta
+        let title = delta == 0
+            ? L("Same size as before")
+            : delta > 0 ? L("%@ more in use", formatBytes(delta)) : L("%@ less in use", formatBytes(-delta))
+        var detail = L("Compared with the scan of %@ (%@).", Self.dateText(comparison.previousDate), MenuBarPanel.relative(comparison.previousDate))
+        if let freeDelta = comparison.freeDelta, let free = model.volume?.available {
+            detail += " " + L("Free space went from %@ to %@.", formatBytes(free - freeDelta), formatBytes(free))
+        }
+        if comparison.changes.isEmpty {
+            detail += " " + L("Nothing changed by more than 100 MB.")
+        }
+        return HStack(spacing: 12) {
+            Image(systemName: delta > 0 ? "arrow.up.right" : delta < 0 ? "arrow.down.right" : "equal")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .background(
+                    (delta > 0 ? Self.growth : delta < 0 ? MapCategory.safe.color : MapCategory.protected.color).gradient,
+                    in: RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title)
+                    .font(.headline)
+                    .monospacedDigit()
+                Text(verbatim: detail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if comparison.accessChanged {
+                    Text("Full Disk Access was not the same in that scan, so folders that macOS protects show up as new or removed.")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+    }
+
+    private func row(_ change: ScanChange) -> some View {
+        let grew = change.delta > 0
+        let color = grew ? Self.growth : MapCategory.safe.color
+        return HStack(spacing: 12) {
+            Image(systemName: grew ? "arrow.up.right.circle.fill" : "arrow.down.right.circle.fill")
+                .font(.title2)
+                .foregroundStyle(color)
+                .frame(width: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(verbatim: change.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(verbatim: displayFolder(change.path))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+                Text(verbatim: history(change))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Spacer(minLength: 10)
+            Text(verbatim: (grew ? "+" : "\u{2212}") + formatBytes(abs(change.delta)))
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(color)
+            Button("Show on Map") { model.showOnMap(path: change.path) }
+                .controlSize(.small)
+                .disabled(change.after == nil)
+        }
+        .padding(12)
+    }
+
+    private func history(_ change: ScanChange) -> String {
+        switch (change.before, change.after) {
+        case (let before?, let after?):
+            return L("%@ before, %@ now", formatBytes(before), formatBytes(after))
+        case (nil, let after?):
+            return L("New, or was under 50 MB before. %@ now", formatBytes(after))
+        case (let before?, nil):
+            return L("Removed, or now under 50 MB. %@ before", formatBytes(before))
+        case (nil, nil):
+            return ""
+        }
+    }
+
+    private func displayFolder(_ path: String) -> String {
+        let folder = (path as NSString).deletingLastPathComponent
+        let home = NSHomeDirectory()
+        return folder.hasPrefix(home) ? "~" + folder.dropFirst(home.count) : folder
+    }
+
+    static func dateText(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .shortened)
     }
 }
 

@@ -1,16 +1,61 @@
 import AppKit
 import SwiftUI
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// With the menu bar item on, the app stays to watch the free space.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !UserDefaults.standard.bool(forKey: SettingsKey.showMenuBarIcon)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Opened by macOS at login: stay in the menu bar without a window.
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        guard atLogin, UserDefaults.standard.bool(forKey: SettingsKey.showMenuBarIcon) else { return }
+        DispatchQueue.main.async {
+            for window in NSApp.windows where window.identifier?.rawValue.hasPrefix("main") == true {
+                window.close()
+            }
+        }
+    }
+}
+
 @main
 struct DiskRescueApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    @State private var monitor = DiskMonitor()
+    @AppStorage(SettingsKey.showMenuBarIcon) private var showMenuBarIcon = true
+
+    init() {
+        UserDefaults.standard.register(defaults: SettingsKey.defaults)
+    }
 
     var body: some Scene {
         Window("DiskRescue", id: "main") {
-            ContentView()
+            Group {
+                if CommandLine.arguments.contains("--preview-menu") {
+                    // Testing aid: the menu bar panel and the settings, in
+                    // the window so `--snapshot` can take a picture of them.
+                    HStack(alignment: .top, spacing: 30) {
+                        MenuBarPanel()
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        SettingsView()
+                    }
+                    .padding(30)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.background)
+                } else {
+                    ContentView()
+                }
+            }
                 .environment(model)
+                .environment(monitor)
                 .frame(minWidth: 980, minHeight: 620)
                 .task {
+                    monitor.notificationsEnabled = !CommandLine.arguments.contains("--snapshot")
+                    monitor.start()
                     // Testing aids: `--scan <path>` starts a scan at launch and
                     // `--snapshot <file.png>` saves a picture of the window once
                     // the scan is done, of the tab named by `--mode` (and `--documents`
@@ -69,6 +114,21 @@ struct DiskRescueApp: App {
                 .keyboardShortcut(.delete)
                 .disabled(model.selection == nil)
             }
+        }
+
+        MenuBarExtra(isInserted: $showMenuBarIcon) {
+            MenuBarPanel()
+                .environment(model)
+                .environment(monitor)
+        } label: {
+            MenuBarLabel()
+                .environment(monitor)
+        }
+        .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView()
+                .environment(monitor)
         }
     }
 }
