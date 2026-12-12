@@ -13,7 +13,7 @@ struct DiskRescueApp: App {
                 .task {
                     // Testing aids: `--scan <path>` starts a scan at launch and
                     // `--snapshot <file.png>` saves a picture of the window once
-                    // the scan is done.
+                    // the scan is done (of the Cleanup tab with `--cleanup`).
                     let arguments = CommandLine.arguments
                     if let flag = arguments.firstIndex(of: "--scan"), flag + 1 < arguments.count {
                         model.scan(arguments[flag + 1])
@@ -22,6 +22,7 @@ struct DiskRescueApp: App {
                         while model.phase != .ready {
                             try? await Task.sleep(for: .milliseconds(200))
                         }
+                        if arguments.contains("--cleanup") { model.mode = .cleanup }
                         try? await Task.sleep(for: .seconds(1))
                         saveWindowSnapshot(to: arguments[flag + 1])
                     }

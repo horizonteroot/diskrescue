@@ -220,3 +220,113 @@ final class Scratch {
         }
     }
 }
+
+@Suite struct CleanupTests {
+    /// A scratch directory laid out like a home folder.
+    private func makeHome() throws -> Scratch {
+        let home = try Scratch()
+        try home.file("Library/Caches/com.example.app/data.bin", bytes: 3 << 20)
+        try home.file("Library/Caches/com.example.running/data.bin", bytes: 2 << 20)
+        try home.file("Library/Caches/com.apple.system/data.bin", bytes: 2 << 20)
+        try home.file("Library/Caches/tiny/data.bin", bytes: 1000)
+        try home.file("Library/Caches/Homebrew/bottle.tar.gz", bytes: 2 << 20)
+        try home.file(".cache/uv/archive.bin", bytes: 2 << 20)
+        try home.file("Library/Application Support/Editor/Cache/blob.bin", bytes: 2 << 20)
+        try home.file("Library/Application Support/Editor/User/settings.bin", bytes: 2 << 20)
+        try home.file("Library/Application Support/Vendor/Browser/Default/Code Cache/js.bin", bytes: 2 << 20)
+        try home.file("Library/Containers/com.example.boxed/Data/Library/Caches/c.bin", bytes: 2 << 20)
+        try home.file("Library/Logs/Editor/old.log", bytes: 2 << 20)
+        try home.file("Downloads/Setup.dmg", bytes: 2 << 20)
+        try home.file("Downloads/holiday.mp4", bytes: 2 << 20)
+        return home
+    }
+
+    @Test func findsRegenerableItemsByGroup() throws {
+        let home = try makeHome()
+        let root = try DiskScanner().scan(home.path).root
+        let finder = CleanupFinder(home: home.path, runningApps: ["com.example.running", "Editor"])
+        let groups = Dictionary(uniqueKeysWithValues: finder.find(in: root).map { ($0.kind, $0.items) })
+
+        #expect(groups[.userCaches]?.map(\.title) == ["com.example.app", "com.example.running"])
+        #expect(groups[.userCaches]?.map(\.inUse) == [false, true])
+        #expect(Set(groups[.developerCaches]?.map(\.title) ?? []) == ["Homebrew", "uv"])
+        #expect(
+            Set(groups[.appCaches]?.map(\.title) ?? []) == [
+                "Editor › Cache", "Vendor › Browser › Default › Code Cache", "com.example.boxed › Caches",
+            ])
+        #expect(groups[.appCaches]?.first { $0.title == "Editor › Cache" }?.inUse == true)
+        #expect(groups[.logs]?.map(\.title) == ["Editor"])
+        #expect(groups[.installers]?.map(\.title) == ["Setup.dmg"])
+        #expect(groups[.xcode] == nil)
+
+        // Everything offered outside installers is classified as safe.
+        let classifier = SafetyClassifier(home: home.path)
+        for (kind, items) in groups where kind != .installers {
+            for item in items {
+                #expect(classifier.classify(item.path).level == .safe, "\(item.path)")
+            }
+        }
+        #expect(classifier.classify(home.path + "/Library/Application Support/Editor/User").level == .review)
+    }
+
+    @Test func attachRestoresWhatDetachRemoved() throws {
+        let home = try makeHome()
+        let root = try DiskScanner().scan(home.path).root
+        let caches = try #require(root.descendant(atPath: home.path + "/Library/Caches"))
+        let item = try #require(caches.children.first { $0.name == "com.example.app" })
+        let size = root.size
+        let count = root.fileCount
+
+        item.detach()
+        #expect(root.size == size - item.size)
+        item.attach(to: caches)
+        #expect(root.size == size)
+        #expect(root.fileCount == count)
+        #expect(caches.children.first === item)
+        #expect(root.descendant(atPath: home.path + "/Library/Caches/com.example.app") === item)
+    }
+
+    @Test func emptiesATrashFolder() throws {
+        let scratch = try Scratch()
+        try scratch.file(".Trash/old.bin", bytes: 2 << 20)
+        try scratch.file(".Trash/folder/inner.bin", bytes: 1000)
+        try scratch.file("keep.bin", bytes: 1000)
+
+        let root = try DiskScanner().scan(scratch.path).root
+        let bin = TrashBin(home: scratch.path)
+        #expect(bin.status()?.items == 2)
+
+        let result = bin.empty()
+        #expect(result.removed == 2)
+        #expect(result.failed.isEmpty)
+        #expect(bin.status() == TrashBin.Status(bytes: 0, items: 0))
+        #expect(FileManager.default.fileExists(atPath: scratch.path + "/keep.bin"))
+
+        let node = try #require(root.descendant(atPath: scratch.path + "/.Trash"))
+        node.removeAllContents()
+        #expect(node.size == 0)
+        #expect(root.size == scratch.allocated("keep.bin"))
+        #expect(root.fileCount == 1)
+    }
+
+    @Test func putsATrashedItemBack() throws {
+        let scratch = try Scratch()
+        let target = try scratch.file("folder/restore-me.bin", bytes: 10)
+        let trasher = Trasher(classifier: SafetyClassifier(), scanRoot: scratch.path)
+        guard case .trashed(let trashed?) = trasher.trash([target]).first?.result else {
+            Issue.record("the file was not trashed")
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: trashed) }
+
+        try Trasher.putBack(from: trashed, to: target)
+        #expect(FileManager.default.fileExists(atPath: target))
+        #expect(throws: Trasher.PutBackError.missingInTrash) { try Trasher.putBack(from: trashed, to: target) }
+
+        // Never overwrites what is now at the original location.
+        guard case .trashed(let again?) = trasher.trash([target]).first?.result else { return }
+        defer { try? FileManager.default.removeItem(at: again) }
+        try scratch.file("folder/restore-me.bin", bytes: 20)
+        #expect(throws: Trasher.PutBackError.destinationExists) { try Trasher.putBack(from: again, to: target) }
+    }
+}

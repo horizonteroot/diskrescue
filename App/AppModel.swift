@@ -6,9 +6,18 @@ import SwiftUI
 /// A treemap cell together with what the views need to draw it.
 struct DisplayCell {
     let cell: TreemapCell
-    let level: SafetyLevel
+    let verdict: SafetyVerdict
     /// 0...1, varies between neighbours so adjacent blocks stay distinguishable.
     let shade: Double
+}
+
+/// Something moved to the Trash in this session that can still be put back.
+struct TrashRecord: Identifiable {
+    let id = UUID()
+    let node: FileNode
+    let parent: FileNode?
+    let originalPath: String
+    let trashURL: URL
 }
 
 @MainActor
@@ -19,6 +28,19 @@ final class AppModel {
         case scanning
         case ready
     }
+
+    enum Mode: Hashable {
+        case map
+        case cleanup
+    }
+
+    var mode: Mode = .map
+    private(set) var cleanupGroups: [CleanupGroup] = []
+    var cleanupSelection = Set<String>()
+    private(set) var history: [TrashRecord] = []
+    private(set) var trashStatus: TrashBin.Status?
+    var confirmCleanup = false
+    var confirmEmptyTrash = false
 
     var phase: Phase = .welcome
     private(set) var root: FileNode?
@@ -87,8 +109,11 @@ final class AppModel {
                 clearHover()
                 basket = []
                 basketIDs = []
+                history = []
                 revision += 1
                 phase = .ready
+                refreshCleanup(resetSelection: true)
+                refreshTrash()
             case .failure(let error):
                 if (error as? ScanError) != .cancelled {
                     errorMessage = L("The folder could not be scanned: %@", path)
@@ -178,7 +203,7 @@ final class AppModel {
             var hasher = Hasher()
             hasher.combine(cell.node.name)
             let shade = Double(UInt(bitPattern: hasher.finalize()) % 100) / 100
-            return DisplayCell(cell: cell, level: verdict.level, shade: shade)
+            return DisplayCell(cell: cell, verdict: verdict, shade: shade)
         }
         layoutKey = key
         return layoutCells
@@ -254,20 +279,31 @@ final class AppModel {
 
     /// Moves everything in the basket to the Trash and updates the tree.
     func trashBasket() {
-        guard let root, !basket.isEmpty, !isTrashing else { return }
-        let nodes = basket
+        trash(basket)
+    }
+
+    /// Moves the selected cleanup items to the Trash.
+    func trashCleanupSelection() {
+        trash(selectedCleanupItems.map(\.node))
+    }
+
+    private func trash(_ nodes: [FileNode]) {
+        guard let root, !nodes.isEmpty, !isTrashing else { return }
         let paths = nodes.map(\.path)
         let trasher = Trasher(classifier: classifier, scanRoot: root.name)
         isTrashing = true
 
         Task {
             let results = await Task.detached(priority: .userInitiated) { trasher.trash(paths) }.value
-            var remaining: [FileNode] = []
             for (node, outcome) in zip(nodes, results) {
-                if outcome.succeeded {
-                    node.detach()
-                } else {
-                    remaining.append(node)
+                guard case .trashed(let destination) = outcome.result else { continue }
+                let parent = node.parent
+                let originalPath = node.path
+                node.detach()
+                if let destination {
+                    history.insert(
+                        TrashRecord(node: node, parent: parent, originalPath: originalPath, trashURL: destination),
+                        at: 0)
                 }
             }
             if let current = folder, current !== root, !current.isDescendant(of: root) {
@@ -277,13 +313,110 @@ final class AppModel {
                 selection = nil
             }
             clearHover()
-            basket = remaining
+            basket.removeAll { $0.parent == nil }
             syncBasket()
+            refreshCleanup(resetSelection: false)
+            refreshTrash()
             volume = VolumeInfo.startupDisk()
             outcomes = results
             isTrashing = false
             showReview = false
             showOutcomes = true
+        }
+    }
+
+    // MARK: - Cleanup
+
+    var selectedCleanupItems: [CleanupItem] {
+        cleanupGroups.flatMap(\.items).filter { cleanupSelection.contains($0.id) }
+    }
+
+    var cleanupSelectedBytes: Int64 {
+        selectedCleanupItems.reduce(0) { $0 + $1.size }
+    }
+
+    /// Everything regenerable that was found, selected or not.
+    var cleanupRegenerableBytes: Int64 {
+        cleanupGroups.filter(\.isRegenerable).reduce(0) { $0 + $1.size }
+    }
+
+    func setCleanup(_ items: [CleanupItem], selected: Bool) {
+        for item in items {
+            if selected {
+                cleanupSelection.insert(item.id)
+            } else {
+                cleanupSelection.remove(item.id)
+            }
+        }
+    }
+
+    /// Recomputes the cleanup list from the tree.
+    /// - Parameter resetSelection: select everything regenerable that is not in use.
+    private func refreshCleanup(resetSelection: Bool) {
+        guard let root else {
+            cleanupGroups = []
+            cleanupSelection = []
+            return
+        }
+        let running = NSWorkspace.shared.runningApplications.flatMap {
+            [$0.bundleIdentifier, $0.localizedName].compactMap { $0 }
+        }
+        cleanupGroups = CleanupFinder(runningApps: Set(running)).find(in: root)
+        if resetSelection {
+            cleanupSelection = Set(
+                cleanupGroups.filter(\.isRegenerable).flatMap(\.items).filter { !$0.inUse }.map(\.id))
+        } else {
+            cleanupSelection.formIntersection(cleanupGroups.flatMap(\.items).map(\.id))
+        }
+    }
+
+    private func refreshTrash() {
+        Task {
+            trashStatus = await Task.detached { TrashBin().status() }.value
+        }
+    }
+
+    /// Puts a trashed item back where it was and restores it in the tree.
+    func putBack(_ record: TrashRecord) {
+        do {
+            try Trasher.putBack(from: record.trashURL, to: record.originalPath)
+        } catch Trasher.PutBackError.destinationExists {
+            errorMessage = L("Something else is now at the original location: %@", record.originalPath)
+            return
+        } catch {
+            errorMessage = L("The item could not be put back: %@", record.originalPath)
+            history.removeAll { $0.id == record.id }
+            return
+        }
+        history.removeAll { $0.id == record.id }
+        if let root, let parent = record.parent, parent === root || parent.isDescendant(of: root) {
+            record.node.attach(to: parent)
+        }
+        revision += 1
+        refreshCleanup(resetSelection: false)
+        refreshTrash()
+    }
+
+    /// Permanently deletes everything in the Trash.
+    func emptyTrash() {
+        guard !isTrashing else { return }
+        isTrashing = true
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { TrashBin().empty() }.value
+            history = []
+            if let node = root?.descendant(atPath: NSHomeDirectory() + "/.Trash") {
+                if let selected = selection, selected.isDescendant(of: node) { selection = nil }
+                if let current = folder, current.isDescendant(of: node) { folder = node }
+                node.removeAllContents()
+            }
+            clearHover()
+            revision += 1
+            isTrashing = false
+            if !result.failed.isEmpty {
+                errorMessage = L("%@ items in the Trash could not be deleted.", formatCount(result.failed.count))
+            }
+            volume = VolumeInfo.startupDisk()
+            refreshTrash()
         }
     }
 

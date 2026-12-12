@@ -99,6 +99,53 @@ public final class FileNode: @unchecked Sendable, Identifiable {
         self.parent = nil
     }
 
+    /// Puts a detached node back under `parent`, the reverse of `detach`.
+    public func attach(to parent: FileNode) {
+        guard self.parent == nil else { return }
+        let index = parent.children.firstIndex { $0.size < size } ?? parent.children.count
+        parent.children.insert(self, at: index)
+        self.parent = parent
+        var cursor: FileNode? = parent
+        while let node = cursor {
+            node.size += size
+            node.fileCount += fileCount
+            cursor = node.parent
+        }
+    }
+
+    /// Empties this directory in the tree after its contents were removed
+    /// from disk.
+    public func removeAllContents() {
+        let removedSize = size
+        let removedCount = fileCount
+        for child in children {
+            child.parent = nil
+        }
+        children = []
+        looseBytes = 0
+        looseCount = 0
+        var cursor: FileNode? = self
+        while let node = cursor {
+            node.size -= removedSize
+            node.fileCount -= removedCount
+            cursor = node.parent
+        }
+    }
+
+    /// The node for an absolute path at or below this one, if it has a node.
+    public func descendant(atPath target: String) -> FileNode? {
+        let base = path
+        if target == base { return self }
+        let prefix = base == "/" ? "/" : base + "/"
+        guard target.hasPrefix(prefix) else { return nil }
+        var node = self
+        for component in target.dropFirst(prefix.count).split(separator: "/") {
+            guard let next = node.children.first(where: { $0.name == component }) else { return nil }
+            node = next
+        }
+        return node
+    }
+
     private static let packageExtensions: Set<String> = [
         "app", "appex", "bundle", "framework", "plugin", "kext", "xpc",
         "photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary",

@@ -164,12 +164,12 @@ private struct FolderRow: View {
     let total: Int64
 
     var body: some View {
-        let level = model.verdict(for: node).level
+        let color = model.verdict(for: node).mapCategory.color
         let isSelected = model.selection === node
         let fraction = total > 0 ? CGFloat(node.size) / CGFloat(total) : 0
         HStack(spacing: 8) {
             Image(systemName: node.isDirectory && !node.isPackage ? "folder.fill" : "doc.fill")
-                .foregroundStyle(level.color)
+                .foregroundStyle(color)
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
@@ -188,7 +188,7 @@ private struct FolderRow: View {
                 }
                 GeometryReader { geometry in
                     Capsule()
-                        .fill(level.color.opacity(0.75))
+                        .fill(color.opacity(0.75))
                         .frame(width: max(2, geometry.size.width * fraction))
                 }
                 .frame(height: 3)

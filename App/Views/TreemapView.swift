@@ -93,7 +93,7 @@ private struct TreemapCanvas: View {
     private func draw(_ item: DisplayCell, in context: inout GraphicsContext) {
         let cell = item.cell
         let rect = cell.rect
-        let color = item.level.color
+        let color = item.verdict.mapCategory.color
         let inBasket = model.isInBasket(cell.node) && (cell.kind != .looseFiles || basketCoversLoose(cell.node))
 
         switch cell.kind {

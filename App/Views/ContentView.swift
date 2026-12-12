@@ -24,6 +24,14 @@ struct ContentView: View {
             OutcomeSheet()
                 .environment(model)
         }
+        .confirmationDialog(
+            L("Empty the Trash?"), isPresented: $model.confirmEmptyTrash, titleVisibility: .visible
+        ) {
+            Button("Empty Trash", role: .destructive) { model.emptyTrash() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Everything in the Trash is deleted permanently. This cannot be undone.")
+        }
         .alert(
             model.errorMessage ?? "",
             isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })
@@ -171,19 +179,24 @@ struct ExplorerView: View {
         VStack(spacing: 0) {
             HeaderBar()
             Divider()
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    TreemapView()
+            switch model.mode {
+            case .map:
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        TreemapView()
+                        Divider()
+                        LegendBar()
+                    }
                     Divider()
-                    LegendBar()
+                    SidebarView()
+                        .frame(width: 340)
                 }
-                Divider()
-                SidebarView()
-                    .frame(width: 340)
-            }
-            if !model.basket.isEmpty {
-                Divider()
-                BasketBar()
+                if !model.basket.isEmpty {
+                    Divider()
+                    BasketBar()
+                }
+            case .cleanup:
+                CleanupView()
             }
         }
     }
@@ -193,18 +206,27 @@ struct HeaderBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         HStack(spacing: 10) {
+            Picker("", selection: $model.mode) {
+                Text("Map").tag(AppModel.Mode.map)
+                Text("Cleanup").tag(AppModel.Mode.cleanup)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+
             Button {
                 model.goUp()
             } label: {
                 Image(systemName: "chevron.up")
             }
-            .disabled(model.folder?.parent == nil)
+            .disabled(model.folder?.parent == nil || model.mode != .map)
             .help("Enclosing Folder")
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    if let folder = model.folder {
+                    if model.mode == .map, let folder = model.folder {
                         ForEach(folder.ancestors) { ancestor in
                             Button(displayName(ancestor)) { model.enter(ancestor) }
                                 .buttonStyle(.plain)
@@ -257,12 +279,12 @@ struct LegendBar: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            ForEach([SafetyLevel.safe, .review, .protected], id: \.self) { level in
+            ForEach(MapCategory.allCases, id: \.self) { category in
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(level.color)
+                        .fill(category.color)
                         .frame(width: 12, height: 12)
-                    Text(verbatim: level.title)
+                    Text(verbatim: category.title)
                 }
             }
             Spacer()
@@ -373,7 +395,7 @@ struct OutcomeSheet: View {
                     .foregroundStyle(.green)
                     .font(.title)
             }
-            Text("The space is freed when you empty the Trash. Until then every item can be put back from the Trash.")
+            Text("The space is freed when you empty the Trash. Until then every item can be put back from the Cleanup tab.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 

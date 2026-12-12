@@ -41,6 +41,50 @@ extension SafetyLevel {
     }
 }
 
+/// The groups the map tells apart by colour.
+enum MapCategory: CaseIterable {
+    case safe
+    case userFiles
+    case appData
+    case applications
+    case protected
+
+    var color: Color {
+        switch self {
+        case .safe: return Color(red: 0.24, green: 0.68, blue: 0.42)
+        case .userFiles: return Color(red: 0.27, green: 0.55, blue: 0.90)
+        case .appData: return Color(red: 0.93, green: 0.62, blue: 0.20)
+        case .applications: return Color(red: 0.64, green: 0.46, blue: 0.86)
+        case .protected: return Color(red: 0.52, green: 0.55, blue: 0.60)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .safe: return L("Safe to remove")
+        case .userFiles: return L("Your files")
+        case .appData: return L("App data")
+        case .applications: return L("Applications")
+        case .protected: return L("Protected")
+        }
+    }
+}
+
+extension SafetyVerdict {
+    var mapCategory: MapCategory {
+        switch level {
+        case .safe: return .safe
+        case .protected: return .protected
+        case .review:
+            switch reason {
+            case .application: return .applications
+            case .userData, .installer, .dependencies: return .userFiles
+            default: return .appData
+            }
+        }
+    }
+}
+
 extension SafetyReason {
     /// What the item is and what removing it means, in one or two sentences.
     var explanation: String {

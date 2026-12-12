@@ -2,14 +2,16 @@
 
 A native macOS app that shows what fills your disk and helps you free space without putting the system at risk.
 
-> Work in progress. Phase 1 (disk map, safety colours, basket and Trash) is done; see the roadmap below.
+> Work in progress. The disk map, the basket and the one-click cleanup are done; see the roadmap below.
 
 ## What it does
 
 - **Maps the whole disk.** One scan builds a treemap where every block's area is its size on disk. Double-click a folder to open it, click any block to see what it is.
-- **Colours by safety.** Green is regenerated automatically (caches, logs, build output, the Trash). Amber belongs to you or to an app and needs a review. Grey is part of macOS or a folder the system relies on, and cannot be removed from the app.
+- **Colours by safety.** Green is regenerated automatically (caches, logs, build output, the Trash). Blue is your own files, amber is data kept by apps and purple is applications: all three need a review. Grey is part of macOS or a folder the system relies on, and cannot be removed from the app.
 - **Explains each item.** The side panel says what the selected item is and what removing it means.
 - **Removes through a basket.** Add items to the basket from the map or the list, review the exact list, then move it to the Trash. Nothing is deleted permanently: the space is freed when you empty the Trash, and until then everything can be put back.
+- **Cleans up in one step.** The Cleanup tab lists everything regenerable it found, grouped (app caches, caches inside app data, developer tool caches, Xcode build data, logs) and preselected. Caches of apps that are open are left unselected. Installers in Downloads are listed but never preselected.
+- **Undoes.** Everything moved to the Trash in the session can be put back from the app. Emptying the Trash is a separate, confirmed step and the only permanent deletion.
 - **Accounts for the gap.** It compares what the files add up to with what the disk reports as used, so space held by snapshots, swap or unreadable folders is not a mystery.
 
 ## How it works
@@ -47,7 +49,7 @@ swift run -c release diskrescue-scan / --top 10
 ## Layout
 
 ```
-Core/Sources/DiskCore/   scanner, tree model, treemap layout, safety rules, Trash
+Core/Sources/DiskCore/   scanner, tree model, treemap layout, safety rules, cleanup finder, Trash
 Core/Sources/diskrescue-scan/   command-line scanner
 Core/Tests/              unit tests
 App/                     SwiftUI app (English and Spanish)
@@ -57,7 +59,7 @@ project.yml              XcodeGen project definition
 ## Roadmap
 
 1. ~~Scanner, disk map, safety colours, basket and Trash.~~
-2. One-click cleanup of everything safe, with caches cleaned through each tool's own command (Homebrew, uv, npm, Xcode, Docker). Put Back from the app.
+2. ~~One-click cleanup of everything regenerable, Put Back, Empty Trash.~~ Caches are moved to the Trash rather than cleaned with each tool's own command, so every cleanup can be undone.
 3. App uninstaller with leftovers, orphaned app data, large and old files, duplicates (with the option to turn duplicates into APFS clones instead of removing them).
 4. Menu bar free-space alert, comparison with the previous scan, apps not used for a long time, forgotten installers.
 

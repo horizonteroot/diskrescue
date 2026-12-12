@@ -63,4 +63,68 @@ public struct Trasher: Sendable {
             }
         }
     }
+
+    public enum PutBackError: Error, Equatable {
+        case missingInTrash
+        case destinationExists
+        case parentMissing
+    }
+
+    /// Moves a trashed item back to where it was. Never overwrites.
+    public static func putBack(from trashed: URL, to originalPath: String) throws {
+        let manager = FileManager.default
+        var info = stat()
+        guard lstat(trashed.path, &info) == 0 else { throw PutBackError.missingInTrash }
+        guard lstat(originalPath, &info) != 0 else { throw PutBackError.destinationExists }
+        let parent = (originalPath as NSString).deletingLastPathComponent
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: parent, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw PutBackError.parentMissing
+        }
+        try manager.moveItem(at: trashed, to: URL(fileURLWithPath: originalPath))
+    }
+}
+
+/// The user's Trash. Emptying it is the only permanent deletion in the app.
+public struct TrashBin: Sendable {
+    public struct Status: Sendable, Equatable {
+        public let bytes: Int64
+        public let items: Int
+    }
+
+    public let path: String
+
+    public init(home: String = NSHomeDirectory()) {
+        path = home + "/.Trash"
+    }
+
+    public init(path: String) {
+        self.path = path
+    }
+
+    /// Size and number of top-level items, or nil when macOS does not let
+    /// the app read the Trash (Full Disk Access is off).
+    public func status() -> Status? {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else { return nil }
+        let items = names.filter { $0 != ".DS_Store" }.count
+        let bytes = (try? DiskScanner().scan(path).root.size) ?? 0
+        return Status(bytes: bytes, items: items)
+    }
+
+    /// Permanently deletes everything in the Trash.
+    /// - Returns: how many top-level items were deleted and which failed.
+    public func empty() -> (removed: Int, failed: [String]) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else { return (0, []) }
+        var removed = 0
+        var failed: [String] = []
+        for name in names where !name.contains("/") && name != "." && name != ".." {
+            do {
+                try FileManager.default.removeItem(atPath: path + "/" + name)
+                if name != ".DS_Store" { removed += 1 }
+            } catch {
+                failed.append(name)
+            }
+        }
+        return (removed, failed)
+    }
 }

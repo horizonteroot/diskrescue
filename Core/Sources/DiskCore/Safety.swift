@@ -38,7 +38,13 @@ public struct SafetyClassifier: Sendable {
     private let safeRoots: [(prefix: String, reason: SafetyReason)]
 
     private static let systemPrefixes = ["/System", "/usr", "/bin", "/sbin", "/private", "/Library/Apple", "/cores"]
-    private static let installerExtensions: Set<String> = ["dmg", "pkg", "mpkg", "iso", "exe", "msi", "xip"]
+    public static let installerExtensions: Set<String> = ["dmg", "pkg", "mpkg", "iso", "exe", "msi", "xip"]
+    /// Folder names apps use for disposable data inside their own support
+    /// folder or container (mostly Chromium and Electron conventions).
+    public static let cacheFolderNames: Set<String> = [
+        "Cache", "Caches", "Code Cache", "GPUCache", "CachedData", "CachedExtensionVSIXs", "ShaderCache",
+        "GrShaderCache", "GraphiteDawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "DawnCache",
+    ]
 
     public init(home: String = NSHomeDirectory()) {
         self.home = home
@@ -87,6 +93,14 @@ public struct SafetyClassifier: Sendable {
         }
 
         let components = path.split(separator: "/")
+        for library in ["Application Support", "Containers", "Group Containers"] {
+            let base = home + "/Library/" + library
+            guard Self.isInside(path, base) else { continue }
+            let inside = path.dropFirst(base.count).split(separator: "/")
+            if inside.contains(where: { Self.cacheFolderNames.contains(String($0)) }) {
+                return SafetyVerdict(level: .safe, reason: .cache)
+            }
+        }
         if components.contains("node_modules") || components.contains("Pods") {
             return SafetyVerdict(level: .review, reason: .dependencies)
         }
