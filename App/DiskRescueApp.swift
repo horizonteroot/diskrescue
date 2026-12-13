@@ -56,13 +56,24 @@ struct DiskRescueApp: App {
                 .task {
                     monitor.notificationsEnabled = !CommandLine.arguments.contains("--snapshot")
                     monitor.start()
-                    // Testing aids: `--scan <path>` starts a scan at launch and
+                    // Testing aids: `--scan <path>` starts a scan at launch
+                    // (`--demo` shows a made-up disk instead) and
                     // `--snapshot <file.png>` saves a picture of the window once
                     // the scan is done, of the tab named by `--mode` (and `--documents`
                     // or `--downloads` for the Folders tab).
                     let arguments = CommandLine.arguments
                     if let flag = arguments.firstIndex(of: "--scan"), flag + 1 < arguments.count {
                         model.scan(arguments[flag + 1])
+                    }
+                    if arguments.contains("--demo") {
+                        model.loadDemo()
+                    }
+                    if let flag = arguments.firstIndex(of: "--window-height"), flag + 1 < arguments.count,
+                        let height = Double(arguments[flag + 1]),
+                        let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" })
+                    {
+                        // A taller window, to fit a whole page in one picture.
+                        window.setContentSize(NSSize(width: window.frame.width, height: height))
                     }
                     if let flag = arguments.firstIndex(of: "--snapshot"), flag + 1 < arguments.count {
                         if let at = arguments.firstIndex(of: "--during"), at + 1 < arguments.count {

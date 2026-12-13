@@ -158,6 +158,7 @@ final class AppModel {
     @ObservationIgnored private var basketIDs = Set<ObjectIdentifier>()
     @ObservationIgnored private var currentSnapshot: ScanSnapshot?
     @ObservationIgnored private var lastScanIsRecorded = false
+    @ObservationIgnored private var isDemo = false
     @ObservationIgnored private let scanHistory = AppModel.makeScanHistory()
     @ObservationIgnored private var layoutKey: LayoutKey?
     @ObservationIgnored private var layoutCells: [DisplayCell] = []
@@ -175,6 +176,7 @@ final class AppModel {
         duplicateFinder?.cancel()
         let scanner = DiskScanner()
         self.scanner = scanner
+        isDemo = false
         scanPath = path
         progress = DiskScanner.Progress()
         phase = .scanning
@@ -195,35 +197,95 @@ final class AppModel {
 
             switch result {
             case .success(let scan):
-                root = scan.root
-                folder = scan.root
-                stats = scan.stats
-                selection = nil
-                clearHover()
-                basket = []
-                basketIDs = []
-                history = []
-                folderRoots = [:]
-                folderUnreadable = []
-                duplicateGroups = []
-                duplicateState = .idle
-                installedBundleIDs = nil
-                revision += 1
-                phase = .ready
-                mode = .overview
-                refreshDerived(resetSelection: true)
-                refreshTrash()
-                loadInstalledBundleIDs()
-                recordScan(scan.root)
-                if mode == .folders { loadFolder(userFolder) }
+                finish(scan)
             case .failure(let error):
                 if (error as? ScanError) != .cancelled {
                     errorMessage = L("The folder could not be scanned: %@", path)
                 }
                 phase = root == nil ? .welcome : .ready
             }
-            volume = VolumeInfo.startupDisk()
+            volume = currentVolume()
             hasFullDiskAccess = AppModel.probeFullDiskAccess()
+        }
+    }
+
+    /// Shows a finished scan: resets everything derived from the old one.
+    private func finish(_ scan: ScanResult) {
+        root = scan.root
+        folder = scan.root
+        stats = scan.stats
+        selection = nil
+        clearHover()
+        basket = []
+        basketIDs = []
+        history = []
+        folderRoots = [:]
+        folderUnreadable = []
+        duplicateGroups = []
+        duplicateState = .idle
+        installedBundleIDs = nil
+        revision += 1
+        phase = .ready
+        mode = .overview
+        volume = currentVolume()
+        refreshDerived(resetSelection: true)
+        refreshTrash()
+        if !isDemo { loadInstalledBundleIDs() }
+        recordScan(scan.root)
+        if mode == .folders { loadFolder(userFolder) }
+    }
+
+    /// The startup disk, or one that fits the made-up disk of the demo.
+    private func currentVolume() -> VolumeInfo? {
+        guard isDemo, let root else { return VolumeInfo.startupDisk() }
+        let capacity: Int64 = 494_384_795_648
+        return VolumeInfo(total: capacity, available: max(0, capacity - root.size - 9_400_000_000))
+    }
+
+    /// Testing aid (`--demo`): a made-up disk, built in memory, so pictures
+    /// of the app show nothing of the Mac they were taken on.
+    func loadDemo() {
+        scanner?.cancel()
+        isDemo = true
+        scanPath = "/"
+        let scan = DemoDisk.scan()
+        var groups: [(name: String, bytes: Int64)] = []
+        func collect(_ node: FileNode, path: String, depth: Int) {
+            let folders = node.children.filter(\.isDirectory)
+            if depth == 4 || folders.isEmpty {
+                groups.append((path, node.size))
+                return
+            }
+            let own = node.size - folders.reduce(0) { $0 + $1.size }
+            if own > 0, depth > 0 { groups.append((path, own)) }
+            for child in folders {
+                collect(child, path: path.isEmpty ? child.name : path + "/" + child.name, depth: depth + 1)
+            }
+        }
+        collect(scan.root, path: "", depth: 0)
+        let capacity: Int64 = 494_384_795_648
+        volume = VolumeInfo(total: capacity, available: max(0, capacity - scan.root.size - 9_400_000_000))
+        progress = DiskScanner.Progress()
+        phase = .scanning
+        Task {
+            // Play the scan: folders fill at different speeds, as on a real disk.
+            let steps = 40
+            for step in 1...steps {
+                let done = Double(step) / Double(steps)
+                var total: Int64 = 0
+                let folders = groups.enumerated().map { index, group -> DiskScanner.Progress.Folder in
+                    let speed = 1 + Double((index * 7) % 5) * 0.45
+                    let bytes = Int64(Double(group.bytes) * min(1, done * speed))
+                    total += bytes
+                    return DiskScanner.Progress.Folder(name: group.name, bytes: bytes)
+                }
+                progress = DiskScanner.Progress(
+                    files: Int(Double(scan.stats.files) * done), bytes: total,
+                    currentPath: "/" + groups[(step * 3) % groups.count].name,
+                    folders: folders.filter { $0.bytes > 0 }.sorted { $0.bytes > $1.bytes })
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            finish(scan)
         }
     }
 
@@ -232,6 +294,7 @@ final class AppModel {
     }
 
     func rescan() {
+        if isDemo { return loadDemo() }
         scan(scanPath)
     }
 
@@ -250,15 +313,23 @@ final class AppModel {
 
     /// Saves the sizes of this scan and compares them with the scan before.
     private func recordScan(_ scanned: FileNode) {
+        // The made-up disk must not mix with the history of the real one.
+        if isDemo, !CommandLine.arguments.contains("--history-dir") {
+            currentSnapshot = nil
+            earlierScans = []
+            comparisonBase = nil
+            comparison = nil
+            return
+        }
         let snapshot = ScanSnapshot.capture(
-            root: scanned, freeBytes: VolumeInfo.startupDisk()?.available,
+            root: scanned, freeBytes: currentVolume()?.available,
             fullDiskAccess: AppModel.probeFullDiskAccess())
         let store = scanHistory
         currentSnapshot = snapshot
         earlierScans = []
         comparisonBase = nil
         comparison = nil
-        lastScanIsRecorded = !CommandLine.arguments.contains("--history-dir")
+        lastScanIsRecorded = !isDemo && !CommandLine.arguments.contains("--history-dir")
         if lastScanIsRecorded {
             UserDefaults.standard.set(snapshot.date.timeIntervalSince1970, forKey: SettingsKey.lastScanDate)
         }
@@ -557,7 +628,7 @@ final class AppModel {
             syncBasket()
             refreshDerived(resetSelection: false)
             refreshTrash()
-            volume = VolumeInfo.startupDisk()
+            volume = currentVolume()
             outcomes = results
             isTrashing = false
             showReview = false
@@ -622,7 +693,7 @@ final class AppModel {
             if !result.failed.isEmpty {
                 errorMessage = L("%@ items in the Trash could not be deleted.", formatCount(result.failed.count))
             }
-            volume = VolumeInfo.startupDisk()
+            volume = currentVolume()
             refreshTrash()
         }
     }
@@ -664,7 +735,7 @@ final class AppModel {
             cleanupSelection = []
             return
         }
-        let running = NSWorkspace.shared.runningApplications.flatMap {
+        let running = isDemo ? [] : NSWorkspace.shared.runningApplications.flatMap {
             [$0.bundleIdentifier, $0.localizedName].compactMap { $0 }
         }
         cleanupGroups = CleanupFinder(runningApps: Set(running))
@@ -717,6 +788,8 @@ final class AppModel {
     // MARK: - Apps
 
     private func refreshApps() {
+        // The apps on this Mac are not part of the made-up disk.
+        guard !isDemo else { return apps = [] }
         let scanned = root
         runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         Task {
@@ -817,7 +890,7 @@ final class AppModel {
             basket.removeAll { !isLive($0) }
             syncBasket()
             refreshDerived(resetSelection: false)
-            volume = VolumeInfo.startupDisk()
+            volume = currentVolume()
             isCloning = false
             if merged.count == attempted {
                 errorMessage = L("%@ freed. %@ copies now share their storage; every file is still in its place.", formatBytes(saved), formatCount(merged.count))

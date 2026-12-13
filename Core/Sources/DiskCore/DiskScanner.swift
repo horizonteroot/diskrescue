@@ -44,6 +44,11 @@ public final class DiskScanner: @unchecked Sendable {
             public let name: String
             public let bytes: Int64
             public var id: String { name }
+
+            public init(name: String, bytes: Int64) {
+                self.name = name
+                self.bytes = bytes
+            }
         }
 
         public var files = 0
@@ -339,6 +344,11 @@ public struct VolumeInfo: Sendable {
     public let available: Int64
     /// Everything in use on the disk: all its volumes and their snapshots.
     public var used: Int64 { total - available }
+
+    public init(total: Int64, available: Int64) {
+        self.total = total
+        self.available = available
+    }
 
     public static func startupDisk() -> VolumeInfo? {
         var info = statfs()

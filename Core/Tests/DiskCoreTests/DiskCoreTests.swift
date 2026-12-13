@@ -693,3 +693,20 @@ final class Scratch {
         #expect(store.entries(forRoot: "/elsewhere").count == 1)
     }
 }
+
+@Suite struct DemoDiskTests {
+    @Test func madeUpDiskIsAConsistentTree() throws {
+        let home = "/Users/someone"
+        let scan = DemoDisk.scan(home: home)
+        #expect(scan.root.path == "/")
+        #expect(scan.root.size == scan.stats.bytes)
+        #expect(scan.root.fileCount == scan.stats.files)
+        #expect(scan.root.size == scan.root.children.reduce(0) { $0 + $1.size })
+        let caches = try #require(scan.root.descendant(atPath: home + "/Library/Caches"))
+        #expect(caches.children.count > 5)
+        #expect(caches.children.map(\.size) == caches.children.map(\.size).sorted(by: >))
+        let groups = CleanupFinder(home: home).find(in: scan.root)
+        #expect(groups.contains { $0.kind == .developerCaches })
+        #expect(groups.contains { $0.kind == .installers })
+    }
+}

@@ -1,8 +1,23 @@
+<p align="center">
+  <img src="images/banner.png" alt="DiskRescue" width="100%">
+</p>
+
 # DiskRescue
 
 A native macOS app that shows what fills your disk and helps you free space without putting the system at risk.
 
 > Not yet released: there are no downloadable builds, so it has to be built from source.
+
+## Screenshots
+
+The pictures show a made-up disk (`--demo`), not a real one.
+
+| | |
+|---|---|
+| ![Summary: what to clean and what changed since the last scan](docs/screenshots/summary.png) | ![Disk map: a treemap coloured by how safe each folder is to remove](docs/screenshots/map.png) |
+| **Summary.** What to clean, how much each step frees, and what changed since the last scan. | **Disk map.** Every block is a folder or file, sized by the space it takes. |
+| ![Cleanup: regenerable caches grouped and preselected](docs/screenshots/cleanup.png) | ![Scanning: a live sunburst of the folders found so far](docs/screenshots/scanning.png) |
+| **Cleanup.** Everything apps rebuild by themselves, grouped and preselected. | **Scanning.** A live chart of the disk while it is read. |
 
 ## What it does
 
@@ -48,6 +63,12 @@ SIGN_IDENTITY="My Signing Certificate" scripts/build.sh --install
 
 Opening at login works only from the Applications folder.
 
+To look around without scanning anything, start the app with `--demo`: it shows a made-up disk built in memory, the one in the screenshots above.
+
+```bash
+build/Build/Products/Release/DiskRescue.app/Contents/MacOS/DiskRescue --demo
+```
+
 Core logic lives in the `Core` Swift package and has its own tests and a command-line scanner:
 
 ```bash
@@ -75,6 +96,8 @@ Core/Sources/diskrescue-scan/   command-line scanner
 Core/Tests/              unit tests
 App/                     SwiftUI app (English and Spanish)
 scripts/                 build, release and icon scripts
+images/                  banner and icon sources (SVG) and their PNG renders
+docs/screenshots/        pictures used in this README
 project.yml              XcodeGen project definition
 ```
 

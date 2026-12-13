@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+  <stop offset="0" stop-color="#070D1A"/><stop offset="1" stop-color="#0B2547"/>
+ </linearGradient>
+ <radialGradient id="glow" cx="0.78" cy="0.35" r="0.5">
+  <stop offset="0" stop-color="#006FFF" stop-opacity="0.35"/><stop offset="1" stop-color="#006FFF" stop-opacity="0"/>
+ </radialGradient>
+ <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+  <path d="M40 0 H0 V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.04" stroke-width="1"/>
+ </pattern>
+ <linearGradient id="ibg" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EDF1F6"/>
+ </linearGradient>
+ <linearGradient id="ifill" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#3D8BFF"/><stop offset="1" stop-color="#006FFF"/>
+ </linearGradient>
+</defs>
+<rect width="1280" height="640" fill="url(#bg)"/>
+<rect width="1280" height="640" fill="url(#grid)"/>
+<rect width="1280" height="640" fill="url(#glow)"/>
+<g transform="translate(72 78) scale(0.22)">
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#ibg)"/>
+  <rect x="8.5" y="8.5" width="495" height="495" rx="111.5" fill="none" stroke="#DCE2EA" stroke-width="1"/>
+  <!-- a disk map: every block is a folder -->
+  <rect x="104" y="104" width="150" height="304" rx="30" fill="#7FB2FF"/>
+  <rect x="274" y="104" width="134" height="124" rx="30" fill="#BFD8FF"/>
+  <!-- the block that can go: space to get back -->
+  <rect x="274" y="248" width="134" height="160" rx="30" fill="url(#ifill)"/>
+  <path d="M308 330 L332 354 L376 304" fill="none" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="80" y="300" font-family="Inter Display, Inter" font-weight="700" font-size="92" fill="#FFFFFF" letter-spacing="-2">DiskRescue</text>
+<text x="82" y="352" font-family="Inter" font-size="28" fill="#C9D6EA">See what fills your disk.</text>
+<text x="82" y="390" font-family="Inter" font-size="28" fill="#C9D6EA">Free space without breaking anything.</text>
+<g font-family="Inter" font-size="18" font-weight="600" fill="#DCE8FF">
+ <rect x="80" y="430" width="196" height="44" rx="22" fill="#006FFF" fill-opacity="0.18" stroke="#3D8BFF" stroke-opacity="0.6"/>
+ <text x="178" y="458" text-anchor="middle">Disk map</text>
+ <rect x="290" y="430" width="196" height="44" rx="22" fill="#006FFF" fill-opacity="0.18" stroke="#3D8BFF" stroke-opacity="0.6"/>
+ <text x="388" y="458" text-anchor="middle">Safe cleanup</text>
+ <rect x="80" y="486" width="196" height="44" rx="22" fill="#006FFF" fill-opacity="0.18" stroke="#3D8BFF" stroke-opacity="0.6"/>
+ <text x="178" y="514" text-anchor="middle">Goes to the Trash</text>
+ <rect x="290" y="486" width="196" height="44" rx="22" fill="#006FFF" fill-opacity="0.18" stroke="#3D8BFF" stroke-opacity="0.6"/>
+ <text x="388" y="514" text-anchor="middle">Native macOS</text>
+</g>
+<rect x="660" y="110" width="580" height="470" rx="28" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.10"/>
+<text x="700" y="160" font-family="Inter" font-size="20" font-weight="600" fill="#FFFFFF">Disk map</text>
+<text x="700" y="188" font-family="Inter" font-size="16" fill="#8FA3BF">Every block is a folder, sized by what it takes</text>
+<g transform="translate(1110 128)">
+ <rect x="0" y="0" width="98" height="64" rx="16" fill="#006FFF" fill-opacity="0.22"/>
+ <text x="49" y="30" text-anchor="middle" font-family="Inter Display, Inter" font-weight="700" font-size="24" fill="#FFFFFF">50 GB</text>
+ <text x="49" y="52" text-anchor="middle" font-family="Inter" font-size="13" fill="#C9D6EA">safe to free</text>
+</g>
+<g font-family="Inter" font-size="15" fill="#C9D6EA">
+ <circle cx="706" cy="240" r="6" fill="#FFB547"/><text x="720" y="245">Safe to remove</text>
+ <rect x="848" y="234" width="12" height="12" rx="3" fill="#006FFF"/><text x="868" y="245">Your files</text>
+ <rect x="958" y="234" width="12" height="12" rx="3" fill="#3D8BFF"/><text x="978" y="245">Apps</text>
+ <rect x="1030" y="234" width="12" height="12" rx="3" fill="#7FB2FF"/><text x="1050" y="245">App data</text>
+ <rect x="1128" y="234" width="12" height="12" rx="3" fill="#5B7399"/><text x="1148" y="245">System</text>
+</g>
+<rect x="700" y="268" width="196" height="168" rx="10" fill="#006FFF" fill-opacity="0.85"/>
+<text x="712" y="294" font-family="Inter" font-size="15" font-weight="600" fill="#FFFFFF">Movies</text><text x="712" y="314" font-family="Inter" font-size="14" fill="#DCE8FF">68 GB</text>
+<rect x="700" y="444" width="196" height="106" rx="10" fill="#006FFF" fill-opacity="0.85"/>
+<text x="712" y="470" font-family="Inter" font-size="15" font-weight="600" fill="#FFFFFF">Pictures</text><text x="712" y="490" font-family="Inter" font-size="14" fill="#DCE8FF">43 GB</text>
+<rect x="904" y="268" width="152" height="122" rx="10" fill="#3D8BFF" fill-opacity="0.85"/>
+<text x="916" y="294" font-family="Inter" font-size="15" font-weight="600" fill="#FFFFFF">Applications</text><text x="916" y="314" font-family="Inter" font-size="14" fill="#DCE8FF">47 GB</text>
+<rect x="904" y="398" width="152" height="84" rx="10" fill="#FFB547" fill-opacity="0.92"/>
+<text x="916" y="424" font-family="Inter" font-size="15" font-weight="600" fill="#3A2500">Caches</text><text x="916" y="444" font-family="Inter" font-size="14" fill="#5C3D00">20 GB</text>
+<rect x="904" y="490" width="72" height="60" rx="10" fill="#FFB547" fill-opacity="0.92"/>
+<rect x="984" y="490" width="72" height="60" rx="10" fill="#7FB2FF" fill-opacity="0.85"/>
+<rect x="1064" y="268" width="136" height="96" rx="10" fill="#7FB2FF" fill-opacity="0.85"/>
+<text x="1076" y="294" font-family="Inter" font-size="15" font-weight="600" fill="#FFFFFF">App data</text><text x="1076" y="314" font-family="Inter" font-size="14" fill="#DCE8FF">51 GB</text>
+<rect x="1064" y="372" width="136" height="78" rx="10" fill="#FFB547" fill-opacity="0.92"/>
+<text x="1076" y="398" font-family="Inter" font-size="15" font-weight="600" fill="#3A2500">Build data</text><text x="1076" y="418" font-family="Inter" font-size="14" fill="#5C3D00">21 GB</text>
+<rect x="1064" y="458" width="64" height="92" rx="10" fill="#5B7399" fill-opacity="0.85"/>
+<rect x="1136" y="458" width="64" height="92" rx="10" fill="#006FFF" fill-opacity="0.85"/>
+</svg>
